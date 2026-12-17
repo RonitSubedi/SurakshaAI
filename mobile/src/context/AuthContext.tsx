@@ -17,14 +17,6 @@ export function resolveDashboardRoute(user: AuthUser): Href {
   if (user.role === 'admin') {
     return '/admin-dashboard';
   }
-  if (user.role === 'user' && user.verificationStatus === 'approved') {
-    return '/(user)/home';
-  }
-  if (user.role === 'rescuer' && user.verificationStatus === 'approved') {
-    return '/rescuer-dashboard';
-  }
-  // Pending user (Restricted User Dashboard), pending rescuer (Verification Status),
-  // or rejected / resubmission_required applicant:
   return '/verification-status';
 }
 
@@ -161,9 +153,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const continueAsGuest = useCallback(() => {
     setUser(null);
-    setIsGuest(true);
-    router.push('/guest-portal');
-  }, [router]);
+    setIsGuest(false);
+  }, []);
 
   return (
     <AuthContext.Provider

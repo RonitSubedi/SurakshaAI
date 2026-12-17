@@ -2,14 +2,13 @@
 
 AI-assisted disaster information verification with alerts. SurakshaAI is a BIT final-year project with an Expo mobile app, an Express API, and a separate area for later Kaggle notebook work on the CrisisMMD dataset.
 
-People register as a victim (user) or a rescuer, upload identity documents, and wait for an administrator to approve them. Approved accounts open the dashboard for their role. Administrator accounts are created with a seed script, not through public registration.
+This repository contains the authentication module: splash, registration, sign-in, password reset, identity verification, and administrator approval. Victim and rescuer dashboards are not part of this published tree.
 
 ## Objectives
 
 - Let victims and rescuers create accounts and sign in securely.
-- Verify identity before a victim or rescuer dashboard is opened.
-- Give administrators a separate dashboard to review applications.
-- Keep disaster-report and AI model work ready to continue after authentication.
+- Hold new accounts on the verification screen until an administrator approves them.
+- Give administrators a screen to review applications.
 
 ## Technology
 
@@ -26,14 +25,12 @@ People register as a victim (user) or a rescuer, upload identity documents, and 
 SurakshaAI/
 ├── mobile/          Expo app
 │   ├── src/app/     Expo Router routes and navigators
-│   ├── src/screens/ Login, registration, and dashboards
+│   ├── src/screens/ Login, registration, verification, and admin approval
 │   ├── assets/      Logo, icon, and splash images
 │   └── .env.example
-├── backend/         Express API
-│   ├── src/         MVC API (routes, controllers, models, middleware)
-│   └── .env.example
-├── ai/              Kaggle notebook outlines. No dataset or model weights.
-└── docs/            Diagrams and project reports
+└── backend/         Express API
+    ├── src/         MVC API (routes, controllers, models, middleware)
+    └── .env.example
 ```
 
 Screen components live in `mobile/src/screens`. Files in `mobile/src/app` re-export them so Expo Router remains the only navigation system.
@@ -42,9 +39,9 @@ Screen components live in `mobile/src/screens`. Files in `mobile/src/app` re-exp
 
 | Role | How the account is created | After sign-in |
 | --- | --- | --- |
-| User (victim) | Public registration with citizenship images | Verification screen until an admin approves the account, then the user tabs: Home, Alerts, Map, Reports, Profile |
-| Rescuer | Public registration with citizenship and organisation documents | Verification screen until approval, then the rescuer dashboard |
-| Admin | `npm run seed:admin` in `backend` | Admin dashboard |
+| User (victim) | Public registration with citizenship images | Verification screen |
+| Rescuer | Public registration with citizenship and organisation documents | Verification screen |
+| Admin | `npm run seed:admin` in `backend` | Admin approval screen |
 
 Public registration always stores `role` as `user` or `rescuer` and `verificationStatus` as `pending`. A client cannot submit `role: admin`.
 
@@ -55,12 +52,12 @@ Suspended accounts cannot sign in.
 1. The splash screen restores a saved session from secure storage, or opens sign-in.
 2. Sign-in accepts an email address or phone number. The API checks the password with bcrypt and returns an access token, a refresh token, and the user profile.
 3. The app stores tokens in Expo SecureStore on a device, or in `localStorage` on web.
-4. The app opens the screen for that role and verification status. It does not trust a role chosen on the device.
+4. A victim or rescuer stays on the verification screen. An administrator opens the approval screen. The app does not trust a role chosen on the device.
 5. Expired access tokens are refreshed once. If refresh fails, the session ends and the app returns to sign-in.
 6. Logout revokes the refresh token on the server and clears local tokens.
 7. Forgot password emails a 6-digit code when SMTP is configured. If SMTP is left blank, or sending fails outside production, the API returns the code so it can be shown in the app. Reset then requires the code and a new password.
 
-Protected mobile screens send people who are signed out back to sign-in. The user tab layout allows only the `user` role. The rescuer dashboard allows only an approved rescuer. The admin dashboard allows only an admin. The API repeats those checks with JWT middleware and role checks.
+Protected mobile screens send people who are signed out back to sign-in. The admin approval screen allows only an admin. The API repeats those checks with JWT middleware and role checks.
 
 ## MongoDB
 
@@ -160,13 +157,8 @@ npx expo lint
 Manual authentication check:
 
 1. Start the API and the app.
-2. Register a user and a rescuer. Both should land on the verification status screen, not a dashboard.
-3. Sign in as the seeded admin and approve each application from the admin dashboard.
-4. Sign in again as the user. Home, Alerts, Map, Reports, and Profile should open.
-5. Sign in as the approved rescuer. The rescuer dashboard should open.
-6. Sign out. The sign-in screen should show, and reopening the app without a stored token should not reopen a dashboard.
-7. Try a wrong password. The API should reject it and the form should show the error.
-
-## AI notebooks
-
-Model training is done later on Kaggle. See `ai/README.md`. Dataset files and trained weights are gitignored.
+2. Register a user and a rescuer. Both should land on the verification status screen.
+3. Sign in as the seeded admin and approve each application from the admin screen.
+4. Sign in again as the user or rescuer. The verification screen should show the approved account.
+5. Sign out. The sign-in screen should show, and reopening the app without a stored token should not reopen a signed-in screen.
+6. Try a wrong password. The API should reject it and the form should show the error.

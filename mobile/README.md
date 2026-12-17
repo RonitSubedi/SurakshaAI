@@ -21,19 +21,13 @@ Expo Router owns URLs. Files in `src/app/` are routes and navigators only. Each 
 | --- | --- |
 | `src/app/` | Expo Router routes and layouts, including the user tab navigator |
 | `src/screens/authentication/` | Splash, login, registration, password recovery, verification status |
-| `src/screens/user/` | Victim dashboard screens |
-| `src/screens/rescuer/dashboard/` | Rescuer dashboard |
-| `src/screens/admin/` | Admin dashboard and verification review |
-| `src/screens/public/` | Guest emergency portal |
+| `src/screens/admin/` | Administrator approval of identity applications |
 | `src/components/common/` | Header, status badges, document image |
 | `src/components/cards/` | Upload card and sample-data notice |
 | `src/components/forms/` | Fields, select modal, step indicator, registration wizard |
-| `src/components/maps/` | MapLibre native canvas and Expo Go web view |
-| `src/components/navigation/` | User dashboard top bar |
 | `src/services/authentication/` | Auth API client |
 | `src/config/api.ts` | API base URL, axios client, secure token storage |
-| `src/config/map.ts` | MapTiler style URL and geocoding |
-| `src/context/` | Auth session and user dashboard state |
+| `src/context/` | Auth session |
 | `assets/images/` | App icon, splash, and logos referenced by `app.json` |
 
 Icons and splash images stay in `assets/` because `app.json` points there. They are not copied into `src/assets`.

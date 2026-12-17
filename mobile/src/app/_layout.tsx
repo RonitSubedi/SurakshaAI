@@ -31,11 +31,7 @@ export default function RootLayout() {
           <Stack.Screen name="forgot-password" />
           <Stack.Screen name="register-user" />
           <Stack.Screen name="register-rescuer" />
-          <Stack.Screen name="guest-portal" />
           <Stack.Screen name="verification-status" />
-          <Stack.Screen name="(user)" />
-          <Stack.Screen name="user-dashboard" />
-          <Stack.Screen name="rescuer-dashboard" />
           <Stack.Screen name="admin-dashboard" />
           <Stack.Screen name="admin-application/[id]" />
         </Stack>

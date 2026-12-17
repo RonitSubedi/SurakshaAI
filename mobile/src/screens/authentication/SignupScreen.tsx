@@ -12,11 +12,9 @@ import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BrandHeader } from '@/components/common/BrandHeader';
 import { BrandColors } from '@/constants/theme';
-import { useAuth } from '@/context/AuthContext';
 
 export default function AccountSelectionScreen() {
   const router = useRouter();
-  const { continueAsGuest } = useAuth();
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -95,16 +93,6 @@ export default function AccountSelectionScreen() {
             directly through the common Sign In screen.
           </Text>
         </View>
-
-        <TouchableOpacity
-          style={styles.guestLinkBtn}
-          onPress={continueAsGuest}
-          activeOpacity={0.8}
-        >
-          <Text style={styles.guestLinkText}>
-            Or continue as Guest for public emergency contacts →
-          </Text>
-        </TouchableOpacity>
 
         <View style={styles.footerRow}>
           <Text style={styles.footerLabel}>Already have an account? </Text>

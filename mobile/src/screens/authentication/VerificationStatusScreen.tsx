@@ -19,7 +19,7 @@ import { DocumentUploadCard } from '@/components/cards/DocumentUploadCard';
 import { RoleBadge, VerificationBadge } from '@/components/common/StatusBadge';
 import { extractApiErrorMessage } from '@/config/api';
 import { BrandColors } from '@/constants/theme';
-import { resolveDashboardRoute, useAuth } from '@/context/AuthContext';
+import { useAuth } from '@/context/AuthContext';
 import { authApi } from '@/services/authentication/authApi';
 import {
   PickedDocumentAsset,
@@ -55,9 +55,9 @@ export default function VerificationStatusScreen() {
     try {
       const data = await authApi.getVerificationStatus();
       setApplication(data.application);
-      if (data.user.verificationStatus === 'approved' || data.user.role === 'admin') {
+      if (data.user.role === 'admin') {
         await refreshProfile();
-        router.replace(resolveDashboardRoute(data.user));
+        router.replace('/admin-dashboard');
       }
     } catch {
       // Keep current state if transient network error
@@ -72,8 +72,8 @@ export default function VerificationStatusScreen() {
       router.replace('/login');
       return;
     }
-    if (user.verificationStatus === 'approved' || user.role === 'admin') {
-      router.replace(resolveDashboardRoute(user));
+    if (user.role === 'admin') {
+      router.replace('/admin-dashboard');
       return;
     }
     let active = true;
@@ -82,9 +82,9 @@ export default function VerificationStatusScreen() {
       .then(async (data) => {
         if (!active) return;
         setApplication(data.application);
-        if (data.user.verificationStatus === 'approved' || data.user.role === 'admin') {
+        if (data.user.role === 'admin') {
           await refreshProfile();
-          router.replace(resolveDashboardRoute(data.user));
+          router.replace('/admin-dashboard');
         }
       })
       .catch(() => undefined)
@@ -314,43 +314,6 @@ export default function VerificationStatusScreen() {
               )}
             </TouchableOpacity>
           </View>
-        ) : null}
-
-        {/* Public Emergency Access (Never Blocked!) */}
-        <TouchableOpacity
-          style={styles.publicBanner}
-          onPress={() => router.push('/guest-portal')}
-          activeOpacity={0.82}
-        >
-          <View style={styles.publicIcon}>
-            <Ionicons name="medkit" size={22} color="#DC2626" />
-          </View>
-          <View style={styles.publicBody}>
-            <Text style={styles.publicTitle}>Public Emergency Contacts & Info</Text>
-            <Text style={styles.publicSub}>
-              Available immediately even while your account is pending verification.
-            </Text>
-          </View>
-          <Ionicons name="chevron-forward" size={20} color="#64748B" />
-        </TouchableOpacity>
-
-        {user.role === 'user' ? (
-          <TouchableOpacity
-            style={styles.publicBanner}
-            onPress={() => router.push('/(user)/alerts')}
-            activeOpacity={0.82}
-          >
-            <View style={[styles.publicIcon, { backgroundColor: '#FEF3C7' }]}>
-              <Ionicons name="warning" size={22} color="#B45309" />
-            </View>
-            <View style={styles.publicBody}>
-              <Text style={styles.publicTitle}>Open Public Disaster Alerts & Map</Text>
-              <Text style={styles.publicSub}>
-                View approved disaster advisories and shelters while pending verification.
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={20} color="#64748B" />
-          </TouchableOpacity>
         ) : null}
 
         {/* Email Verification Box if not yet verified */}

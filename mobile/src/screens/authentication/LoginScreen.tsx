@@ -20,7 +20,7 @@ import { resolveDashboardRoute, useAuth } from '@/context/AuthContext';
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { signIn, continueAsGuest } = useAuth();
+  const { signIn } = useAuth();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -195,21 +195,6 @@ export default function LoginScreen() {
               <Text style={styles.createAccountText}>Create Account</Text>
             </TouchableOpacity>
 
-            {/* Continue as Guest */}
-            <TouchableOpacity
-              style={styles.guestButton}
-              onPress={continueAsGuest}
-              activeOpacity={0.8}
-            >
-              <Ionicons
-                name="medkit-outline"
-                size={17}
-                color={BrandColors.sensorTeal}
-              />
-              <Text style={styles.guestButtonText}>
-                Continue as Guest (Emergency Info)
-              </Text>
-            </TouchableOpacity>
           </View>
 
           {/* Public Emergency Notice */}

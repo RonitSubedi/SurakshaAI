@@ -1,1 +1,0 @@
-Architecture and deployment diagrams.
