@@ -1,0 +1,252 @@
+import {
+  AppNotification,
+  DisasterAlert,
+  EmergencyServicePin,
+  SafeShelter,
+} from '@/types/dashboard';
+
+/**
+ * NOTE: Sample Authority-Approved Data Layer
+ * Clearly separated from live MongoDB data (which powers Auth, Profiles,
+ * Safety Status, Preferences, Verification, and Public Emergency Contacts).
+ * Replace these arrays with live backend alert/shelter endpoints in the next phase.
+ */
+
+export const SAMPLE_APPROVED_ALERTS: DisasterAlert[] = [
+  {
+    id: 'alert-bagmati-flood',
+    title: 'Bagmati & Bishnumati Riverbank Flood Advisory',
+    type: 'Flood',
+    severity: 'High',
+    status: 'Active',
+    affectedLocation: 'Balkhu, Teku & Thapathali River Corridors, Kathmandu',
+    district: 'Kathmandu',
+    latitude: 27.6865,
+    longitude: 85.3045,
+    radiusKm: 3.5,
+    issuedAt: 'Today, 14:15 NPT',
+    approvedBy: 'Authorized District Disaster Responder (Verified)',
+    description:
+      'Continuous monsoon rainfall upstream has raised water levels near river corridors. Residents in ground-floor settlements along low-lying banks should prepare for relocation.',
+    safetyInstructions: [
+      'Move essential documents, medicines, and dry food to higher floors.',
+      'Avoid crossing flooded bridges or walking through moving water.',
+      'Keep your SurakshaAI safety status updated so rescuers can track affected zones.',
+    ],
+  },
+  {
+    id: 'alert-sunsari-storm',
+    title: 'Koshi Basin Heavy Wind & Thunderstorm Warning',
+    type: 'Storm',
+    severity: 'Medium',
+    status: 'Active',
+    affectedLocation: 'Itahari & Koshi Rural Corridor, Sunsari',
+    district: 'Sunsari',
+    latitude: 26.6646,
+    longitude: 87.2718,
+    radiusKm: 5.0,
+    issuedAt: 'Today, 11:40 NPT',
+    approvedBy: 'Authorized Provincial Operations Desk (Verified)',
+    description:
+      'Strong pre-monsoon gusts and localized heavy rainfall reported across eastern plains. Power line disruptions possible.',
+    safetyInstructions: [
+      'Stay indoors away from glass windows and loose roofing sheets.',
+      'Unplug sensitive electrical appliances and keep emergency torches charged.',
+      'Avoid sheltering beneath tall trees or unstable utility poles.',
+    ],
+  },
+  {
+    id: 'alert-sindhupalchok-landslide',
+    title: 'Araniko Highway Slope Instability Alert',
+    type: 'Landslide',
+    severity: 'Critical',
+    status: 'Active',
+    affectedLocation: 'Barhabise – Liping Sector, Sindhupalchok',
+    district: 'Sindhupalchok',
+    latitude: 27.7889,
+    longitude: 85.8992,
+    radiusKm: 4.2,
+    issuedAt: 'Today, 09:20 NPT',
+    approvedBy: 'Authorized Mountain Rescue Unit (Verified)',
+    description:
+      'Soil saturation sensors and field rescuer inspections confirm active debris movement above roadway segments. Non-essential travel is restricted.',
+    safetyInstructions: [
+      'Do not travel along affected steep-slope sections until clearance is issued.',
+      'Watch for cracked ground, tilting trees, or sudden muddy stream flow.',
+      'Proceed to designated open-ground shelters if evacuating.',
+    ],
+  },
+  {
+    id: 'alert-lalitpur-fire',
+    title: 'Industrial Timber Yard Fire Containment Notice',
+    type: 'Fire',
+    severity: 'Medium',
+    status: 'Monitoring',
+    affectedLocation: 'Patan Industrial Zone Perimeter, Lalitpur',
+    district: 'Lalitpur',
+    latitude: 27.665,
+    longitude: 85.323,
+    radiusKm: 1.5,
+    issuedAt: 'Yesterday, 21:05 NPT',
+    approvedBy: 'Authorized Fire & Rescue Commander (Verified)',
+    description:
+      'Fire crews have contained the primary blaze; smoke dispersion advisory remains active for adjacent residential blocks.',
+    safetyInstructions: [
+      'Keep windows closed if smoke odor is present.',
+      'Allow emergency fire tenders clear road access.',
+      'Dial 101 immediately if secondary flare-ups are observed.',
+    ],
+  },
+  {
+    id: 'alert-kaski-quake',
+    title: 'Minor Tremor Preparedness Check (M 3.9)',
+    type: 'Earthquake',
+    severity: 'Low',
+    status: 'Resolved',
+    affectedLocation: 'Pokhara Valley & Surrounding Hills, Kaski',
+    district: 'Kaski',
+    latitude: 28.2096,
+    longitude: 83.9856,
+    radiusKm: 6.0,
+    issuedAt: '2 days ago',
+    approvedBy: 'Authorized Seismic Response Desk (Verified)',
+    description:
+      'A mild tremor was recorded with no structural damage reported by field inspection teams. Standard preparedness check recommended.',
+    safetyInstructions: [
+      'Inspect masonry walls for fresh cracks.',
+      'Verify family emergency go-bag supplies.',
+      'Remember Drop, Cover, and Hold On during shaking.',
+    ],
+  },
+];
+
+export const SAMPLE_CONFIRMED_SHELTERS: SafeShelter[] = [
+  {
+    id: 'shelter-tudikhel',
+    name: 'Tundikhel Open Evacuation Ground',
+    address: 'Ratna Park / Shahid Gate Corridor, Kathmandu',
+    district: 'Kathmandu',
+    latitude: 27.7031,
+    longitude: 85.3147,
+    capacity: 2500,
+    facilities: ['Open Safe Ground', 'Drinking Water', 'First Aid Tent', 'Lighting'],
+    confirmedBy: 'Confirmed by Municipal Disaster Committee',
+    contactNote: 'Coordinate on-site with Municipal Volunteer Desk',
+  },
+  {
+    id: 'shelter-pulchowk',
+    name: 'Pulchowk Campus Open Assembly Ground',
+    address: 'Pulchowk, Lalitpur Metropolitan City',
+    district: 'Lalitpur',
+    latitude: 27.6819,
+    longitude: 85.3189,
+    capacity: 1200,
+    facilities: ['Medical Aid', 'Clean Water', 'Backup Power', 'Wheelchair Access'],
+    confirmedBy: 'Confirmed by Lalitpur Emergency Coordination',
+    contactNote: 'Main north gate open during municipal advisories',
+  },
+  {
+    id: 'shelter-itahari',
+    name: 'Itahari Stadium Evacuation Center',
+    address: 'Ward 4, Itahari Sub-Metropolitan City, Sunsari',
+    district: 'Sunsari',
+    latitude: 26.6615,
+    longitude: 87.2785,
+    capacity: 1800,
+    facilities: ['Covered Shelter', 'Food & Water', 'Medical Post', 'Sanitation'],
+    confirmedBy: 'Confirmed by Sunsari District Authority',
+    contactNote: 'Designated flood & storm relief assembly hub',
+  },
+  {
+    id: 'shelter-pokhara',
+    name: 'Pokhara Rangashala Open Assembly Zone',
+    address: 'Rambazar, Pokhara Metropolitan City, Kaski',
+    district: 'Kaski',
+    latitude: 28.2035,
+    longitude: 83.997,
+    capacity: 2200,
+    facilities: ['Open Safe Area', 'Drinking Water', 'Emergency Medical Unit'],
+    confirmedBy: 'Confirmed by Kaski District Disaster Desk',
+    contactNote: 'East entrance designated for public access',
+  },
+];
+
+export const SAMPLE_EMERGENCY_SERVICES: EmergencyServicePin[] = [
+  {
+    id: 'srv-police-hq',
+    name: 'Metropolitan Police Control Room',
+    category: 'Police',
+    district: 'Kathmandu',
+    latitude: 27.7072,
+    longitude: 85.3168,
+  },
+  {
+    id: 'srv-bir-hospital',
+    name: 'Bir Hospital Trauma & Emergency Center',
+    category: 'Hospital',
+    district: 'Kathmandu',
+    latitude: 27.7049,
+    longitude: 85.3136,
+  },
+  {
+    id: 'srv-juddha-fire',
+    name: 'Juddha Barun Yantra (Fire Station)',
+    category: 'Fire',
+    district: 'Kathmandu',
+    latitude: 27.7038,
+    longitude: 85.3088,
+  },
+  {
+    id: 'srv-lalitpur-redcross',
+    name: 'Red Cross Emergency Operations Hub',
+    category: 'Rescue Hub',
+    district: 'Lalitpur',
+    latitude: 27.6744,
+    longitude: 85.316,
+  },
+];
+
+export const SAMPLE_INITIAL_NOTIFICATIONS: AppNotification[] = [
+  {
+    id: 'notif-1',
+    category: 'Alert',
+    title: 'High Flood Advisory Published',
+    body: 'Authorized responders published a High severity Flood Advisory for Bagmati & Bishnumati corridors.',
+    timestamp: '15 mins ago',
+    read: false,
+    targetRoute: '/(user)/alerts',
+  },
+  {
+    id: 'notif-2',
+    category: 'Safety',
+    title: 'Update Your Safety Status',
+    body: 'Confirm whether you are Safe or Not Safe so authorized rescuers have accurate regional visibility.',
+    timestamp: '1 hour ago',
+    read: false,
+    targetRoute: '/(user)/sos',
+  },
+  {
+    id: 'notif-3',
+    category: 'Safety',
+    title: 'Verified Shelter Directory Available',
+    body: 'View authority-confirmed evacuation shelters and directions in the Safe Locations section.',
+    timestamp: 'Yesterday',
+    read: true,
+    targetRoute: '/(user)/safe-locations',
+  },
+];
+
+export const DISTRICT_COORDINATES: Record<string, { lat: number; lng: number }> = {
+  Kathmandu: { lat: 27.7172, lng: 85.324 },
+  Lalitpur: { lat: 27.6588, lng: 85.3247 },
+  Bhaktapur: { lat: 27.671, lng: 85.4298 },
+  Sunsari: { lat: 26.6646, lng: 87.2718 },
+  Morang: { lat: 26.4525, lng: 87.2718 },
+  Kaski: { lat: 28.2096, lng: 83.9856 },
+  Chitwan: { lat: 27.5291, lng: 84.3542 },
+  Rupandehi: { lat: 27.6866, lng: 83.4323 },
+  Banke: { lat: 28.05, lng: 81.6167 },
+  Kailali: { lat: 28.7052, lng: 80.5898 },
+  Surkhet: { lat: 28.5983, lng: 81.6347 },
+  Sindhupalchok: { lat: 27.7889, lng: 85.8992 },
+};

@@ -19,7 +19,7 @@ import { DocumentUploadCard } from '@/components/cards/DocumentUploadCard';
 import { RoleBadge, VerificationBadge } from '@/components/common/StatusBadge';
 import { extractApiErrorMessage } from '@/config/api';
 import { BrandColors } from '@/constants/theme';
-import { useAuth } from '@/context/AuthContext';
+import { resolveDashboardRoute, useAuth } from '@/context/AuthContext';
 import { authApi } from '@/services/authentication/authApi';
 import {
   PickedDocumentAsset,
@@ -55,9 +55,9 @@ export default function VerificationStatusScreen() {
     try {
       const data = await authApi.getVerificationStatus();
       setApplication(data.application);
-      if (data.user.role === 'admin') {
+      if (data.user.verificationStatus === 'approved' || data.user.role === 'admin') {
         await refreshProfile();
-        router.replace('/admin-dashboard');
+        router.replace(resolveDashboardRoute(data.user));
       }
     } catch {
       // Keep current state if transient network error
@@ -72,8 +72,8 @@ export default function VerificationStatusScreen() {
       router.replace('/login');
       return;
     }
-    if (user.role === 'admin') {
-      router.replace('/admin-dashboard');
+    if (user.verificationStatus === 'approved' || user.role === 'admin') {
+      router.replace(resolveDashboardRoute(user));
       return;
     }
     let active = true;
@@ -82,9 +82,9 @@ export default function VerificationStatusScreen() {
       .then(async (data) => {
         if (!active) return;
         setApplication(data.application);
-        if (data.user.role === 'admin') {
+        if (data.user.verificationStatus === 'approved' || data.user.role === 'admin') {
           await refreshProfile();
-          router.replace('/admin-dashboard');
+          router.replace(resolveDashboardRoute(data.user));
         }
       })
       .catch(() => undefined)

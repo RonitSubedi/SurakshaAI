@@ -17,6 +17,9 @@ export function resolveDashboardRoute(user: AuthUser): Href {
   if (user.role === 'admin') {
     return '/admin-dashboard';
   }
+  if (user.role === 'user' && user.verificationStatus === 'approved') {
+    return '/(user)/home';
+  }
   return '/verification-status';
 }
 
