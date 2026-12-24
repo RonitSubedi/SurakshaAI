@@ -20,8 +20,15 @@ const FILTERS: ('All' | DisasterCategory)[] = [
   'Flood',
   'Landslide',
   'Fire',
+  'Heavy rainfall',
+  'Storm',
+  'Avalanche',
   'Other',
 ];
+
+function filterLabel(item: (typeof FILTERS)[number]): string {
+  return item === 'Heavy rainfall' ? 'Heavy Rainfall' : item;
+}
 
 export default function DisasterAlertsScreen() {
   const { alerts, notifications, setMapFocus, markNotificationRead, refreshAlerts } =
@@ -29,6 +36,7 @@ export default function DisasterAlertsScreen() {
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
   const [placeQuery, setPlaceQuery] = useState('');
   const [openAlert, setOpenAlert] = useState<DisasterAlert | null>(null);
+  const [mapNotice, setMapNotice] = useState<string | null>(null);
 
   useEffect(() => {
     void refreshAlerts().catch(() => undefined);
@@ -87,7 +95,7 @@ export default function DisasterAlertsScreen() {
                     style={[styles.chip, on && styles.chipOn]}
                     onPress={() => setFilter(item)}
                   >
-                    <Text style={[styles.chipText, on && styles.chipTextOn]}>{item}</Text>
+                    <Text style={[styles.chipText, on && styles.chipTextOn]}>{filterLabel(item)}</Text>
                   </TouchableOpacity>
                 );
               })}
@@ -100,7 +108,14 @@ export default function DisasterAlertsScreen() {
           </Text>
         ) : (
           activeAlerts.map((alert) => (
-            <TouchableOpacity key={alert.id} style={styles.item} onPress={() => setOpenAlert(alert)}>
+            <TouchableOpacity
+              key={alert.id}
+              style={styles.item}
+              onPress={() => {
+                setOpenAlert(alert);
+                setMapNotice(null);
+              }}
+            >
               <Text style={styles.itemType}>
                 {alert.type} · {alert.severity} · {statusLabel(alert)}
               </Text>
@@ -119,7 +134,14 @@ export default function DisasterAlertsScreen() {
           <Text style={styles.empty}>No previous alerts.</Text>
         ) : (
           previousAlerts.map((alert) => (
-            <TouchableOpacity key={alert.id} style={styles.item} onPress={() => setOpenAlert(alert)}>
+            <TouchableOpacity
+              key={alert.id}
+              style={styles.item}
+              onPress={() => {
+                setOpenAlert(alert);
+                setMapNotice(null);
+              }}
+            >
               <Text style={styles.itemType}>
                 {alert.type} · {statusLabel(alert)}
               </Text>
@@ -135,8 +157,7 @@ export default function DisasterAlertsScreen() {
 
         <Text style={styles.section}>Not checked</Text>
         <Text style={styles.empty}>
-          Reports from people are not listed here until someone checks them. Your own reports are
-          on the Reports page.
+          Reports from people are not listed here until someone checks them.
         </Text>
 
         <Text style={styles.section}>Notification history</Text>
@@ -163,7 +184,14 @@ export default function DisasterAlertsScreen() {
         )}
       </ScrollView>
 
-      <Modal visible={!!openAlert} animationType="slide" onRequestClose={() => setOpenAlert(null)}>
+      <Modal
+        visible={!!openAlert}
+        animationType="slide"
+        onRequestClose={() => {
+          setOpenAlert(null);
+          setMapNotice(null);
+        }}
+      >
         <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
           {openAlert ? (
             <ScrollView contentContainerStyle={styles.scroll}>
@@ -173,6 +201,11 @@ export default function DisasterAlertsScreen() {
               <Text style={styles.detailTitle}>{openAlert.title}</Text>
               <Text style={styles.detailMeta}>
                 {openAlert.affectedLocation}
+                {'\n'}
+                {openAlert.district}
+                {'\n'}
+                {openAlert.latitude.toFixed(4)}, {openAlert.longitude.toFixed(4)}
+                {openAlert.radiusKm ? ` · ${openAlert.radiusKm} km radius` : ''}
                 {'\n'}
                 {openAlert.issuedAt}
                 {openAlert.approvedBy ? `\nIssued by ${openAlert.approvedBy}` : ''}
@@ -192,12 +225,21 @@ export default function DisasterAlertsScreen() {
                 style={styles.primary}
                 onPress={() => {
                   setMapFocus({ kind: 'alert', id: openAlert.id });
-                  setOpenAlert(null);
+                  setMapNotice(
+                    `Map is not available yet. Location saved for later: ${openAlert.affectedLocation} (${openAlert.latitude.toFixed(4)}, ${openAlert.longitude.toFixed(4)}).`
+                  );
                 }}
               >
                 <Text style={styles.primaryText}>Show on map</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.textBtn} onPress={() => setOpenAlert(null)}>
+              {mapNotice ? <Text style={styles.empty}>{mapNotice}</Text> : null}
+              <TouchableOpacity
+                style={styles.textBtn}
+                onPress={() => {
+                  setOpenAlert(null);
+                  setMapNotice(null);
+                }}
+              >
                 <Text style={styles.link}>Close</Text>
               </TouchableOpacity>
             </ScrollView>
