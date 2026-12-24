@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { apiGeneralRateLimiter } from './middleware/rateLimiter';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import adminRoutes from './routes/adminRoutes';
+import alertRoutes from './routes/alertRoutes';
 import authRoutes from './routes/authRoutes';
 import portalRoutes from './routes/portalRoutes';
 import verificationRoutes from './routes/verificationRoutes';
@@ -36,6 +37,7 @@ export function createApp() {
   app.use('/api/verification', verificationRoutes);
   app.use('/api/admin', adminRoutes);
   app.use('/api', portalRoutes);
+  app.use('/api', alertRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

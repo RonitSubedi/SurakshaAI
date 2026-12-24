@@ -10,6 +10,7 @@ import axios from 'axios';
 import { DISTRICT_COORDINATES } from '@/data/sampleDisasterData';
 import { useAuth } from '@/context/AuthContext';
 import { authApi } from '@/services/authentication/authApi';
+import { userAlertsApi } from '@/services/alerts/userAlertsApi';
 import { SafetyStatus } from '@/types/auth';
 import {
   AppNotification,
@@ -56,6 +57,7 @@ interface UserDashboardContextValue {
   advanceSosPreviewStatus: () => void;
   clearSosPreview: () => void;
   sendChatMessage: (text: string) => void;
+  refreshAlerts: () => Promise<void>;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
   clearNotifications: () => void;
@@ -115,6 +117,7 @@ export function UserDashboardProvider({ children }: { children: React.ReactNode 
   });
   const [loadingWeather, setLoadingWeather] = useState(false);
 
+  const [alerts, setAlerts] = useState<DisasterAlert[]>([]);
   const [reports, setReports] = useState<DisasterReportItem[]>([]);
   const [activeSos, setActiveSos] = useState<SosRequest | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -204,6 +207,22 @@ export function UserDashboardProvider({ children }: { children: React.ReactNode 
     }, 0);
     return () => clearTimeout(timer);
   }, [refreshLocationAndWeather]);
+
+  const refreshAlerts = useCallback(async () => {
+    if (!user || user.role !== 'user' || user.verificationStatus !== 'approved') {
+      setAlerts([]);
+      return;
+    }
+    const nextAlerts = await userAlertsApi.listAlerts();
+    setAlerts(nextAlerts);
+  }, [user]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void refreshAlerts().catch(() => undefined);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [refreshAlerts]);
 
   const updateSafetyStatus = useCallback(
     async (status: SafetyStatus, note?: string) => {
@@ -406,7 +425,7 @@ export function UserDashboardProvider({ children }: { children: React.ReactNode 
   return (
     <UserDashboardContext.Provider
       value={{
-        alerts: [],
+        alerts,
         shelters: [],
         emergencyServices: [],
         reports,
@@ -427,6 +446,7 @@ export function UserDashboardProvider({ children }: { children: React.ReactNode 
         advanceSosPreviewStatus,
         clearSosPreview,
         sendChatMessage,
+        refreshAlerts,
         markNotificationRead,
         markAllNotificationsRead,
         clearNotifications,

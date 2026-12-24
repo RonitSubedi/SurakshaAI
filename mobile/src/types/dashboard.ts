@@ -29,6 +29,7 @@ export interface DisasterAlert {
   approvedBy: string;
   description: string;
   safetyInstructions: string[];
+  verificationStatus?: 'pending' | 'verified' | 'rejected';
 }
 
 export interface SafeShelter {
