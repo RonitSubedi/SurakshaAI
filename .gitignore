@@ -1,0 +1,45 @@
+# Dependencies and build output
+node_modules/
+dist/
+web-build/
+.expo/
+*.tsbuildinfo
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Backend private uploads (citizenship and verification documents)
+backend/storage/
+
+# AI datasets, checkpoints, and exported weights
+ai/dataset/**
+!ai/dataset/README.md
+!ai/dataset/.gitkeep
+ai/models/**
+!ai/models/README.md
+!ai/models/.gitkeep
+ai/exports/**
+!ai/exports/README.md
+!ai/exports/.gitkeep
+ai/results/**
+!ai/results/README.md
+!ai/results/.gitkeep
+ai/**/__pycache__/
+ai/**/.ipynb_checkpoints/
+
+# Common model artifacts, wherever they appear
+*.pkl
+*.joblib
+*.h5
+*.hdf5
+*.pt
+*.pth
+*.onnx
+*.safetensors
+
+# OS and logs
+.DS_Store
+Thumbs.db
+*.log
