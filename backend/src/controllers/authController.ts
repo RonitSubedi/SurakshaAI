@@ -29,6 +29,7 @@ import {
   revokeRefreshTokenFamily,
 } from '../services/tokenService';
 import { serializeUser } from '../services/userSerializer';
+import { AppError } from '../middleware/errorHandler';
 import { formatZodError } from '../middleware/validate';
 import {
   rescuerRegistrationSchema,
@@ -726,18 +727,20 @@ export async function forgotPassword(
           expiresAt: new Date(Date.now() + OTP_TTL_MS),
         });
 
-        if (isSmtpConfigured()) {
+        // Reset codes go out by email only. Automated tests read them from the response.
+        if (env.isTest && !isSmtpConfigured()) {
+          devResetCode = code;
+        } else {
           try {
+            if (!isSmtpConfigured()) {
+              throw new AppError('Email delivery is not configured. Please try again later.', 503);
+            }
             await sendPasswordResetOtp(user.email, code);
           } catch (mailError) {
-            if (env.isProduction) {
-              throw mailError;
-            }
-            // Local and academic setups keep the reset usable when SMTP is set but cannot send.
-            devResetCode = code;
+            await PasswordResetToken.deleteMany({ userId: user._id, usedAt: { $exists: false } });
+            if (mailError instanceof AppError) throw mailError;
+            throw new AppError('Could not send the reset email. Please try again later.', 502);
           }
-        } else if (!env.isProduction) {
-          devResetCode = code;
         }
 
         await recordAuditLog({

@@ -57,7 +57,7 @@ Suspended accounts cannot sign in.
 5. A victim or rescuer stays on the verification screen. An administrator opens the approval screen. The app does not trust a role chosen on the device.
 6. Expired access tokens are refreshed once. If refresh fails, the session ends and the app returns to sign-in.
 7. Logout revokes the refresh token on the server and clears local tokens.
-8. Forgot password emails a 6-digit code when SMTP is configured. If SMTP is left blank, or sending fails outside production, the API returns the code so it can be shown in the app. Reset then requires the code and a new password.
+8. Forgot password emails a 6-digit code. If SMTP is missing or sending fails, the API returns an error and the code is never shown in the app. Reset then requires the code and a new password.
 
 Protected mobile screens send people who are signed out back to sign-in. The admin approval screen allows only an admin. The API repeats those checks with JWT middleware and role checks.
 
@@ -96,7 +96,7 @@ On macOS or Linux, use `cp` instead of `copy`.
 | `JWT_REFRESH_EXPIRES_DAYS` | Refresh token lifetime in days |
 | `PRIVATE_STORAGE_DIR` | Folder for identity documents. Default `./storage/private-documents` |
 | `DOCUMENT_RETENTION_DAYS` | Retention metadata for uploaded documents |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_FROM` | Required for registration email OTP. Password reset can fall back to a local development code when SMTP is blank |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_FROM` | Required for registration and password reset email codes. The backend checks the connection at startup |
 | `ADMIN_FULL_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_PHONE` | Used only by `npm run seed:admin` |
 
 Change `ADMIN_PASSWORD` before seeding. The value in `.env.example` is a placeholder.

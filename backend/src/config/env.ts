@@ -25,11 +25,17 @@ export const env = {
   ),
   documentRetentionDays: Number(process.env.DOCUMENT_RETENTION_DAYS || 365),
   bcryptRounds: isTest ? 4 : 12,
-  smtpHost: process.env.SMTP_HOST || '',
+  smtpHost: (process.env.SMTP_HOST || '').trim(),
   smtpPort: Number(process.env.SMTP_PORT || 587),
-  smtpUser: process.env.SMTP_USER || '',
-  smtpPassword: process.env.SMTP_PASSWORD || '',
-  emailFrom: process.env.EMAIL_FROM || 'SurakshaAI <noreply@surakshaai.local>',
+  smtpUser: (process.env.SMTP_USER || '').trim(),
+  // Google shows App Passwords in groups separated by spaces.
+  smtpPassword:
+    process.env.SMTP_HOST?.trim().toLowerCase() === 'smtp.gmail.com'
+      ? (process.env.SMTP_PASSWORD || '').replace(/\s/g, '')
+      : process.env.SMTP_PASSWORD || '',
+  emailFrom:
+    process.env.EMAIL_FROM ||
+    `SurakshaAI <${process.env.SMTP_USER?.trim() || 'noreply@surakshaai.local'}>`,
 };
 
 export function validateRuntimeEnv(): void {

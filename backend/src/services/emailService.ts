@@ -27,18 +27,52 @@ function transport() {
       user: env.smtpUser,
       pass: env.smtpPassword,
     },
+    // Stay below the app's 20 second request timeout.
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 12000,
   });
+}
+
+function logMailFailure(err: unknown): void {
+  if (env.isTest) return;
+  const { code, responseCode } = (err || {}) as { code?: string; responseCode?: number };
+  if (code === 'EAUTH') {
+    console.error(
+      '[email] The mail server rejected SMTP_USER / SMTP_PASSWORD. For Gmail, create a new App Password and update SMTP_PASSWORD in backend/.env, then restart the backend.'
+    );
+  } else {
+    console.error(`[email] Could not deliver email (${code || 'unknown'} ${responseCode || ''}).`);
+  }
+}
+
+export async function checkEmailConnection(): Promise<void> {
+  if (!isSmtpConfigured()) {
+    console.error('[email] SMTP is not configured. Set SMTP_HOST, SMTP_USER and SMTP_PASSWORD in backend/.env.');
+    return;
+  }
+  try {
+    await transport().verify();
+    console.log('[email] Mail server connected. Verification codes will be sent by email.');
+  } catch (err) {
+    logMailFailure(err);
+  }
 }
 
 async function sendMail(to: string, subject: string, text: string, html: string): Promise<void> {
   if (!isSmtpConfigured()) return;
-  await transport().sendMail({
-    from: env.emailFrom,
-    to,
-    subject,
-    text,
-    html,
-  });
+  try {
+    await transport().sendMail({
+      from: env.emailFrom,
+      to,
+      subject,
+      text,
+      html,
+    });
+  } catch (err) {
+    logMailFailure(err);
+    throw err;
+  }
 }
 
 export async function sendEmailVerificationOtp(to: string, code: string): Promise<void> {
