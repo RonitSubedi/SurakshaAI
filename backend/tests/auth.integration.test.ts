@@ -1,8 +1,9 @@
 import bcrypt from 'bcrypt';
 import fs from 'fs/promises';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import nodemailer from 'nodemailer';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createApp } from '../src/app';
 import { env } from '../src/config/env';
@@ -15,6 +16,12 @@ import { User } from '../src/models/User';
 import { VerificationApplication } from '../src/models/VerificationApplication';
 import { getTestEmailOtp } from '../src/services/emailService';
 import { hashToken } from '../src/services/tokenService';
+import {
+  rescuerRegistrationSchema,
+  updateProfileSchema,
+  userRegistrationSchema,
+  verifyEmailSchema,
+} from '../src/validators/authValidators';
 
 const testStorageDir = env.privateStorageDir;
 
@@ -635,6 +642,102 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
         contentType: 'image/png',
       });
     expect(futureDob.status).toBe(400);
+  });
+
+  it('rejects invalid values in every registration and profile field', () => {
+    const valid = {
+      fullName: 'Sita Sharma',
+      email: 'sita@example.com',
+      phone: '9841234567',
+      dateOfBirth: '1998-04-12',
+      province: 'Sudurpashchim Province',
+      district: 'Doti',
+      municipality: 'K.I. Singh Rural Municipality',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+      emailVerificationToken: 'x'.repeat(32),
+      termsAccepted: 'true',
+      privacyAccepted: 'true',
+      identityConsentAccepted: 'true',
+      organizationName: "Nepal Red Cross Society (NRCS) & Co.",
+      organizationType: 'Government Disaster Agency (NDRRMA / Local)',
+      designation: 'Fire & Rescue Specialist',
+    };
+    expect(userRegistrationSchema.safeParse(valid).success).toBe(true);
+    expect(rescuerRegistrationSchema.safeParse(valid).success).toBe(true);
+
+    const common: Record<string, string>[] = [
+      { fullName: 'Sita 2' },
+      { email: 'sita..x@example.com' },
+      { phone: '98abc34567' },
+      { phone: '1234567890' },
+      { phone: '98412345' },
+      { dateOfBirth: '1998-02-30' },
+      { dateOfBirth: '2999-01-01' },
+      { dateOfBirth: '1800-01-01' },
+      { province: '12345' },
+      { district: '@@' },
+      { municipality: 'a' },
+      { password: 'abcdefgh', confirmPassword: 'abcdefgh' },
+      { confirmPassword: 'Different123' },
+      { termsAccepted: 'false' },
+      { privacyAccepted: 'false' },
+      { identityConsentAccepted: 'false' },
+    ];
+    const rescuerOnly: Record<string, string>[] = [
+      { organizationName: '12345' },
+      { organizationName: '<script>' },
+      { organizationType: '!!' },
+      { designation: '999' },
+      { employeeId: 'bad id!' },
+    ];
+    for (const change of common) {
+      const result = userRegistrationSchema.safeParse({ ...valid, ...change });
+      expect(result.success, JSON.stringify(change)).toBe(false);
+    }
+    for (const change of [...common, ...rescuerOnly]) {
+      const result = rescuerRegistrationSchema.safeParse({ ...valid, ...change });
+      expect(result.success, JSON.stringify(change)).toBe(false);
+    }
+    expect(updateProfileSchema.safeParse({ phone: 'abc1234567' }).success).toBe(false);
+    expect(
+      verifyEmailSchema.safeParse({ email: valid.email, code: 'abcdef' }).success
+    ).toBe(false);
+  });
+
+  it('emails password reset codes and reports delivery failures', async () => {
+    const admin = await seedTestAdmin();
+    const sendMail = vi.fn().mockRejectedValueOnce(new Error('down')).mockResolvedValue({});
+    const transport = vi
+      .spyOn(nodemailer, 'createTransport')
+      .mockReturnValue({ sendMail } as never);
+    env.smtpHost = 'smtp.test';
+    env.smtpUser = 'sender@test.com';
+    env.smtpPassword = 'secret';
+    try {
+      const failed = await request(app)
+        .post('/api/auth/forgot-password')
+        .send({ email: admin.email });
+      expect(failed.status).toBe(502);
+      expect(await PasswordResetToken.countDocuments({ userId: admin._id })).toBe(0);
+
+      const sent = await request(app)
+        .post('/api/auth/forgot-password')
+        .send({ email: admin.email });
+      expect(sent.status).toBe(200);
+      expect(sent.body.data).toBeUndefined();
+      const mail = sendMail.mock.calls[1][0];
+      expect(mail.to).toBe(admin.email);
+      const verified = await request(app)
+        .post('/api/auth/verify-reset-otp')
+        .send({ email: admin.email, code: mail.text.match(/\d{6}/)[0] });
+      expect(verified.status).toBe(200);
+    } finally {
+      env.smtpHost = '';
+      env.smtpUser = '';
+      env.smtpPassword = '';
+      transport.mockRestore();
+    }
   });
 
   it('rejects incorrect and expired registration OTPs and never returns the code', async () => {

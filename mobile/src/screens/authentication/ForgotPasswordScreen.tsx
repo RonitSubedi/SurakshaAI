@@ -17,6 +17,12 @@ import { FormField, PasswordField } from '@/components/forms/FormField';
 import { extractApiErrorMessage } from '@/config/api';
 import { BrandColors } from '@/constants/theme';
 import { authApi } from '@/services/authentication/authApi';
+import {
+  filterEmailInput,
+  validateConfirmPassword,
+  validateEmail,
+  validatePassword,
+} from '@/utils/formValidation';
 
 const RESEND_SECONDS = 45;
 
@@ -31,6 +37,7 @@ export default function ForgotPasswordScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [devCodeHint, setDevCodeHint] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const inputs = useRef<Array<React.ComponentRef<typeof TextInput> | null>>([]);
@@ -43,10 +50,9 @@ export default function ForgotPasswordScreen() {
 
   const sendCode = async () => {
     setError(null);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError('Enter the email address on your account.');
-      return;
-    }
+    const emailError = validateEmail(email);
+    setFieldErrors({ email: emailError || '' });
+    if (emailError) return;
     setLoading(true);
     try {
       const res = await authApi.forgotPassword(email.trim().toLowerCase());
@@ -102,14 +108,10 @@ export default function ForgotPasswordScreen() {
 
   const savePassword = async () => {
     setError(null);
-    if (newPassword.length < 12 || !/[A-Za-z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
-      setError('Use at least 12 characters, with a letter and a number.');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setError('The passwords do not match.');
-      return;
-    }
+    const passwordError = validatePassword(newPassword, 12);
+    const confirmError = validateConfirmPassword(newPassword, confirmPassword);
+    setFieldErrors({ newPassword: passwordError || '', confirmPassword: confirmError || '' });
+    if (passwordError || confirmError) return;
     setLoading(true);
     try {
       await authApi.resetPassword({
@@ -159,7 +161,12 @@ export default function ForgotPasswordScreen() {
                 iconName="mail-outline"
                 placeholder="name@example.com"
                 value={email}
-                onChangeText={setEmail}
+                onChangeText={(raw) => {
+                  const { value, error: inputError } = filterEmailInput(raw);
+                  setEmail(value);
+                  setFieldErrors({ email: inputError });
+                }}
+                error={fieldErrors.email}
                 keyboardType="email-address"
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -215,7 +222,11 @@ export default function ForgotPasswordScreen() {
                 required
                 placeholder="At least 12 characters"
                 value={newPassword}
-                onChangeText={setNewPassword}
+                onChangeText={(value) => {
+                  setNewPassword(value);
+                  setFieldErrors({});
+                }}
+                error={fieldErrors.newPassword}
                 visible={showPassword}
                 onToggleVisible={() => setShowPassword((value) => !value)}
               />
@@ -223,7 +234,11 @@ export default function ForgotPasswordScreen() {
                 label="Confirm password"
                 required
                 value={confirmPassword}
-                onChangeText={setConfirmPassword}
+                onChangeText={(value) => {
+                  setConfirmPassword(value);
+                  setFieldErrors((prev) => ({ ...prev, confirmPassword: '' }));
+                }}
+                error={fieldErrors.confirmPassword}
                 visible={showPassword}
                 onToggleVisible={() => setShowPassword((value) => !value)}
               />

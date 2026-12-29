@@ -12,6 +12,7 @@ import {
   storePrivateDocument,
 } from '../services/storageService';
 import { serializeUser } from '../services/userSerializer';
+import { addressPartSchema, fullNameSchema, phoneSchema } from '../validators/authValidators';
 
 type UploadedFileMap = Record<string, Express.Multer.File[]>;
 
@@ -226,6 +227,49 @@ export async function resubmitApplication(
       return;
     }
 
+    const body = (req.body || {}) as Record<string, string | undefined>;
+    let correctedName: string | undefined;
+    if (body.fullName) {
+      const parsedName = fullNameSchema.safeParse(body.fullName);
+      if (!parsedName.success) {
+        res.status(400).json({
+          success: false,
+          message: parsedName.error.issues[0]?.message || 'Invalid full name.',
+        });
+        return;
+      }
+      correctedName = parsedName.data;
+    }
+
+    let correctedPhone: string | undefined;
+    if (body.phone) {
+      const parsedPhone = phoneSchema.safeParse(body.phone);
+      if (!parsedPhone.success) {
+        res.status(400).json({
+          success: false,
+          message: parsedPhone.error.issues[0]?.message || 'Invalid phone number.',
+        });
+        return;
+      }
+      correctedPhone = parsedPhone.data;
+    }
+
+    for (const [field, label] of [
+      ['province', 'Province'],
+      ['district', 'District'],
+      ['municipality', 'Municipality'],
+    ] as const) {
+      if (!body[field]) continue;
+      const parsedPlace = addressPartSchema(label).safeParse(body[field]);
+      if (!parsedPlace.success) {
+        res.status(400).json({
+          success: false,
+          message: parsedPlace.error.issues[0]?.message || `Invalid ${field}.`,
+        });
+        return;
+      }
+    }
+
     const files = (req.files || {}) as UploadedFileMap;
     const fieldMapping: Array<{
       fieldName: string;
@@ -285,30 +329,13 @@ export async function resubmitApplication(
     }
 
     // Allow optional text corrections on resubmission
-    const body = req.body as Record<string, string | undefined>;
-    if (body.fullName) {
-      const fullName = body.fullName.trim();
-      if (!/^[A-Za-z]+(?: [A-Za-z]+)*$/.test(fullName) || fullName.length < 2) {
-        res.status(400).json({
-          success: false,
-          message: 'Full name can contain letters and spaces only.',
-        });
-        return;
-      }
-      user.fullName = fullName;
-      application.personalSnapshot.fullName = fullName;
+    if (correctedName) {
+      user.fullName = correctedName;
+      application.personalSnapshot.fullName = correctedName;
     }
-    if (body.phone) {
-      const phone = body.phone.trim();
-      if (!/^9[678]\d{8}$/.test(phone)) {
-        res.status(400).json({
-          success: false,
-          message: 'Phone number must be a valid 10-digit mobile number.',
-        });
-        return;
-      }
-      user.phone = phone;
-      application.personalSnapshot.phone = phone;
+    if (correctedPhone) {
+      user.phone = correctedPhone;
+      application.personalSnapshot.phone = correctedPhone;
     }
     if (body.province && body.district && body.municipality) {
       user.address = {

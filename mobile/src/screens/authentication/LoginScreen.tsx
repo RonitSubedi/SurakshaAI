@@ -17,6 +17,7 @@ import { FormField, PasswordField } from '@/components/forms/FormField';
 import { extractApiErrorMessage, tokenStorage } from '@/config/api';
 import { BrandColors } from '@/constants/theme';
 import { resolveDashboardRoute, useAuth } from '@/context/AuthContext';
+import { validateLoginIdentifier } from '@/utils/formValidation';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -28,6 +29,7 @@ export default function LoginScreen() {
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     tokenStorage.getRememberedLogin().then((saved) => {
@@ -43,18 +45,10 @@ export default function LoginScreen() {
 
     const rawIdentifier = email.trim();
     const isEmail = rawIdentifier.includes('@');
-    const digitsOnly = rawIdentifier.replace(/\D/g, '');
-    const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawIdentifier);
-    const isValidPhone = !isEmail && digitsOnly.length >= 7;
-
-    if (!rawIdentifier || (!isValidEmail && !isValidPhone)) {
-      setErrorMessage('Please enter a valid email address or phone number.');
-      return;
-    }
-    if (!password) {
-      setErrorMessage('Please enter your password.');
-      return;
-    }
+    const identifierError = validateLoginIdentifier(rawIdentifier);
+    const passwordError = password ? '' : 'Please enter your password.';
+    setFieldErrors({ email: identifierError || '', password: passwordError });
+    if (identifierError || passwordError) return;
 
     const normalizedIdentifier = isEmail
       ? rawIdentifier.toLowerCase()
@@ -121,7 +115,11 @@ export default function LoginScreen() {
               iconName="mail-outline"
               placeholder="name@example.com or 98XXXXXXXX"
               value={email}
-              onChangeText={setEmail}
+              onChangeText={(value) => {
+                setEmail(value.slice(0, 254));
+                setFieldErrors((prev) => ({ ...prev, email: '' }));
+              }}
+              error={fieldErrors.email}
               keyboardType="email-address"
               autoCapitalize="none"
               autoCorrect={false}
@@ -133,7 +131,11 @@ export default function LoginScreen() {
               iconName="lock-closed-outline"
               placeholder="Enter your password"
               value={password}
-              onChangeText={setPassword}
+              onChangeText={(value) => {
+                setPassword(value);
+                setFieldErrors((prev) => ({ ...prev, password: '' }));
+              }}
+              error={fieldErrors.password}
               visible={showPassword}
               onToggleVisible={() => setShowPassword((v) => !v)}
             />

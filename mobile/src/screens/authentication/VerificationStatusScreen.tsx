@@ -40,6 +40,7 @@ export default function VerificationStatusScreen() {
   const [verifyingEmail, setVerifyingEmail] = useState(false);
   const [resendSeconds, setResendSeconds] = useState(0);
   const [emailNotice, setEmailNotice] = useState<string | null>(null);
+  const [emailCodeError, setEmailCodeError] = useState('');
 
   // Resubmission
   const [showResubmitForm, setShowResubmitForm] = useState(false);
@@ -112,17 +113,18 @@ export default function VerificationStatusScreen() {
     status === 'rejected' || status === 'resubmission_required';
 
   const handleVerifyEmail = async () => {
-    if (emailCode.trim().length < 6) {
-      Alert.alert('Validation', 'Enter the 6-digit email verification code.');
+    if (!/^\d{6}$/.test(emailCode)) {
+      setEmailCodeError('Enter the 6-digit email verification code.');
       return;
     }
+    setEmailCodeError('');
     setVerifyingEmail(true);
     try {
       await authApi.verifyEmail(user.email, emailCode.trim());
       await refreshProfile();
       setEmailNotice('Your email address has been verified.');
     } catch (err) {
-      Alert.alert('Verification Failed', extractApiErrorMessage(err));
+      setEmailCodeError(extractApiErrorMessage(err));
     } finally {
       setVerifyingEmail(false);
     }
@@ -130,12 +132,13 @@ export default function VerificationStatusScreen() {
 
   const handleResendEmailCode = async () => {
     if (resendSeconds > 0) return;
+    setEmailCodeError('');
     try {
       const res = await authApi.resendEmailVerification();
       setResendSeconds(res.resendAfterSeconds || 60);
       setEmailNotice(res.message);
     } catch (err) {
-      Alert.alert('Error', extractApiErrorMessage(err));
+      setEmailCodeError(extractApiErrorMessage(err));
     }
   };
 
@@ -334,7 +337,10 @@ export default function VerificationStatusScreen() {
                 placeholder="6-digit code"
                 placeholderTextColor="#94A3B8"
                 value={emailCode}
-                onChangeText={(value) => setEmailCode(value.replace(/\D/g, '').slice(0, 6))}
+                onChangeText={(value) => {
+                  setEmailCode(value.replace(/\D/g, '').slice(0, 6));
+                  setEmailCodeError(/\D/.test(value) ? 'The code can contain numbers only.' : '');
+                }}
                 keyboardType="number-pad"
                 maxLength={6}
               />
@@ -350,6 +356,9 @@ export default function VerificationStatusScreen() {
                 )}
               </TouchableOpacity>
             </View>
+            {emailCodeError ? (
+              <Text style={styles.emailCodeError}>{emailCodeError}</Text>
+            ) : null}
             <TouchableOpacity
               onPress={handleResendEmailCode}
               disabled={resendSeconds > 0}
@@ -546,6 +555,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   mutedText: { fontSize: 12, color: '#64748B', marginBottom: 10 },
+  emailCodeError: { color: '#DC2626', fontSize: 12, fontWeight: '600', marginTop: 8 },
   emailRow: { flexDirection: 'row', gap: 10 },
   codeInput: {
     flex: 1,

@@ -12,20 +12,20 @@ const passwordSchema = z
   .regex(/[A-Za-z]/, 'Password must contain at least one letter.')
   .regex(/[0-9]/, 'Password must contain at least one number.');
 
-const fullNameSchema = z
+export const fullNameSchema = z
   .string()
   .trim()
   .min(2, 'Full name must be at least 2 characters.')
   .max(120, 'Full name is too long.')
   .regex(/^[A-Za-z]+(?: [A-Za-z]+)*$/, 'Full name can contain letters and spaces only.');
 
-const phoneSchema = z
+export const phoneSchema = z
   .string()
   .trim()
   .regex(/^\d+$/, 'Phone number can contain numbers only.')
   .regex(/^9[678]\d{8}$/, 'Enter a valid 10-digit Nepalese mobile number.');
 
-const addressPartSchema = (label: string) =>
+export const addressPartSchema = (label: string) =>
   z
     .string()
     .trim()
@@ -34,7 +34,17 @@ const addressPartSchema = (label: string) =>
     .regex(
       /^[A-Za-z0-9][A-Za-z0-9\s,./#()-]{1,118}$/,
       `${label} contains invalid characters.`
-    );
+    )
+    .regex(/[A-Za-z]/, `${label} must include letters.`);
+
+const organizationSchema = (label: string, max: number) =>
+  z
+    .string()
+    .trim()
+    .min(2, `${label} is required.`)
+    .max(max, `${label} is too long.`)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9 &.,'()/-]*$/, `${label} contains invalid characters.`)
+    .regex(/[A-Za-z]/, `${label} must include letters.`);
 
 function isValidDateOfBirth(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -64,6 +74,7 @@ const baseRegistrationFields = {
   email: z
     .string()
     .trim()
+    .max(254, 'Email address is too long.')
     .email('Please provide a valid email address.')
     .toLowerCase(),
   phone: phoneSchema,
@@ -98,25 +109,9 @@ export const userRegistrationSchema = z
 export const rescuerRegistrationSchema = z
   .object({
     ...baseRegistrationFields,
-    organizationName: z
-      .string()
-      .trim()
-      .min(2, 'Organization name is required.')
-      .max(150)
-      .regex(
-        /^[A-Za-z0-9][A-Za-z0-9\s&.,'()-]{1,148}$/,
-        'Organization name contains invalid characters.'
-      ),
-    organizationType: z
-      .string()
-      .trim()
-      .min(2, 'Organization type is required.')
-      .max(100),
-    designation: z
-      .string()
-      .trim()
-      .min(2, 'Designation is required.')
-      .max(100),
+    organizationName: organizationSchema('Organization name', 150),
+    organizationType: organizationSchema('Organization type', 100),
+    designation: organizationSchema('Designation', 100),
     employeeId: z
       .string()
       .trim()
@@ -137,7 +132,8 @@ export const loginSchema = z.object({
   email: z
     .string()
     .trim()
-    .min(3, 'Please enter your email address or phone number.'),
+    .min(3, 'Please enter your email address or phone number.')
+    .max(254, 'Email address or phone number is too long.'),
   password: z.string().min(1, 'Password is required.'),
   deviceInfo: z.string().trim().max(150).optional(),
 });
@@ -179,7 +175,7 @@ export const resetPasswordSchema = z
   });
 
 export const sendEmailOtpSchema = z.object({
-  email: z.string().trim().email('Please enter a valid email address.').toLowerCase(),
+  email: z.string().trim().max(254, 'Email address is too long.').email('Please enter a valid email address.').toLowerCase(),
 });
 
 export const verifyEmailOtpSchema = z.object({

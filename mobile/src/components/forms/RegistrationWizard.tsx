@@ -30,21 +30,20 @@ import { FormField, PasswordField } from '@/components/forms/FormField';
 import { SelectModal } from '@/components/forms/SelectModal';
 import { StepIndicator } from '@/components/forms/StepIndicator';
 import {
-  liveDateOfBirthError,
-  liveEmailError,
-  liveNameError,
-  livePhoneError,
-  sanitizeDateOfBirth,
-  sanitizeEmail,
-  sanitizeFullName,
-  sanitizeOrganizationName,
+  FilteredInput,
+  filterDateOfBirthInput,
+  filterEmailInput,
+  filterFullNameInput,
+  filterOrganizationNameInput,
+  filterPhoneInput,
   sanitizeOtp,
-  sanitizePhone,
   todayIsoDate,
+  validateConfirmPassword,
   validateDateOfBirth,
   validateEmail,
   validateFullName,
   validateOrganizationName,
+  validatePassword,
   validatePhone,
 } from '@/utils/formValidation';
 
@@ -57,7 +56,9 @@ function ConsentCheckbox({
   onToggle,
   title,
   description,
+  error,
 }: {
+  error?: string;
   checked: boolean;
   onToggle: () => void;
   title: string;
@@ -65,7 +66,11 @@ function ConsentCheckbox({
 }) {
   return (
     <TouchableOpacity
-      style={[styles.consentBox, checked && styles.consentBoxChecked]}
+      style={[
+        styles.consentBox,
+        checked && styles.consentBoxChecked,
+        error ? styles.consentBoxError : null,
+      ]}
       onPress={onToggle}
       activeOpacity={0.8}
     >
@@ -78,6 +83,7 @@ function ConsentCheckbox({
       <View style={styles.consentTextBlock}>
         <Text style={styles.consentTitle}>{title}</Text>
         <Text style={styles.consentDesc}>{description}</Text>
+        {error ? <Text style={styles.consentError}>{error}</Text> : null}
       </View>
     </TouchableOpacity>
   );
@@ -145,6 +151,24 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
     () => (district ? NEPAL_MUNICIPALITIES[district] || [] : []),
     [district]
   );
+
+  const setFieldError = (field: string, error = '') =>
+    setFieldErrors((prev) => ({ ...prev, [field]: error }));
+
+  const filterField =
+    (field: string, filter: (value: string) => FilteredInput, setter: (value: string) => void) =>
+    (raw: string) => {
+      const { value, error } = filter(raw);
+      setter(value);
+      setFieldError(field, error);
+    };
+
+  const selectField =
+    <T,>(field: string, setter: (value: T) => void) =>
+    (value: T) => {
+      setter(value);
+      setFieldError(field);
+    };
 
   const emailIsVerified =
     Boolean(emailVerificationToken) &&
@@ -239,21 +263,19 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
     }
 
     if (step === 1) {
-      if (!province) errors.province = 'Select a province.';
-      if (!district) errors.district = 'Select a district.';
-      if (municipality.trim().length < 2) {
-        errors.municipality = 'Enter your municipality or rural municipality.';
+      if (!provinceOptions.includes(province)) errors.province = 'Select a province.';
+      if (!districtOptions.includes(district)) errors.district = 'Select a district.';
+      if (!municipalityOptions.includes(municipality)) {
+        errors.municipality = 'Select your municipality or rural municipality.';
       }
 
       if (isRescuer) {
-        const organizationError = validateOrganizationName(organizationName);
-        if (organizationError) {
-          errors.organizationName = organizationError;
-        }
-        if (!organizationType) {
+        const orgError = validateOrganizationName(organizationName);
+        if (orgError) errors.organizationName = orgError;
+        if (!RESCUER_ORGANIZATION_TYPES.includes(organizationType)) {
           errors.organizationType = 'Select organization type.';
         }
-        if (!designation) {
+        if (!RESCUER_DESIGNATIONS.includes(designation)) {
           errors.designation = 'Select your designation or rank.';
         }
       }
@@ -276,26 +298,19 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
     }
 
     if (step === 3) {
-      if (password.length < 8 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
-        errors.password =
-          'Minimum 8 characters with at least one letter and one number.';
-      }
-      if (password !== confirmPassword) {
-        errors.confirmPassword = 'Passwords do not match.';
-      }
-      if (!termsAccepted || !privacyAccepted || !identityConsentAccepted) {
-        setFormError(
-          'Please accept Terms & Conditions, Privacy Notice, and Identity Verification Consent.'
-        );
+      const passwordError = validatePassword(password);
+      if (passwordError) errors.password = passwordError;
+      const confirmError = validateConfirmPassword(password, confirmPassword);
+      if (confirmError) errors.confirmPassword = confirmError;
+      if (!termsAccepted) errors.termsAccepted = 'Accept the Terms and Conditions.';
+      if (!privacyAccepted) errors.privacyAccepted = 'Accept the Privacy Notice.';
+      if (!identityConsentAccepted) {
+        errors.identityConsentAccepted = 'Give your Identity Verification Consent.';
       }
     }
 
     setFieldErrors(errors);
-    return (
-      Object.keys(errors).length === 0 &&
-      (step !== 3 ||
-        (termsAccepted && privacyAccepted && identityConsentAccepted))
-    );
+    return Object.keys(errors).length === 0;
   };
 
   const handleNext = () => {
@@ -305,6 +320,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
 
   const handleBack = () => {
     setFormError(null);
+    setFieldErrors({});
     if (step === 0) {
       router.back();
     } else {
@@ -354,6 +370,11 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
         res.accessToken,
         res.refreshToken
       );
+
+      if (Platform.OS === 'web') {
+        router.replace('/verification-status');
+        return;
+      }
 
       Alert.alert(
         'Application Submitted',
@@ -413,12 +434,9 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                   placeholder="e.g. Sita Gurung"
                   value={fullName}
                   onChangeText={(value) => {
-                    const next = sanitizeFullName(value);
-                    setFullName(next);
-                    setFieldErrors((prev) => ({
-                      ...prev,
-                      fullName: liveNameError(next) || '',
-                    }));
+                    const { name, error } = filterFullNameInput(value);
+                    setFullName(name);
+                    setFieldErrors((prev) => ({ ...prev, fullName: error }));
                   }}
                   autoCapitalize="words"
                   error={fieldErrors.fullName}
@@ -430,15 +448,12 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                   placeholder="name@example.com"
                   value={email}
                   onChangeText={(value) => {
-                    const next = sanitizeEmail(value);
+                    const { value: next, error } = filterEmailInput(value);
                     setEmail(next);
-                    if (verifiedEmail && next.trim().toLowerCase() !== verifiedEmail) {
+                    if ((verifiedEmail || otpSent) && next.toLowerCase() !== email.toLowerCase()) {
                       resetEmailVerification();
                     }
-                    setFieldErrors((prev) => ({
-                      ...prev,
-                      email: liveEmailError(next) || '',
-                    }));
+                    setFieldError('email', error);
                   }}
                   keyboardType="email-address"
                   autoCapitalize="none"
@@ -523,15 +538,11 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                   placeholder="98XXXXXXXX"
                   value={phone}
                   onChangeText={(value) => {
-                    const next = sanitizePhone(value);
+                    const { value: next, error } = filterPhoneInput(value);
                     setPhone(next);
-                    setFieldErrors((prev) => ({
-                      ...prev,
-                      phone: livePhoneError(next) || '',
-                    }));
+                    setFieldError('phone', error);
                   }}
                   keyboardType="number-pad"
-                  maxLength={10}
                   error={fieldErrors.phone}
                 />
                 {Platform.OS === 'web' ? (
@@ -549,7 +560,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                         setDateOfBirth(next);
                         setFieldErrors((prev) => ({
                           ...prev,
-                          dateOfBirth: liveDateOfBirthError(next) || '',
+                          dateOfBirth: next ? validateDateOfBirth(next) || '' : '',
                         }));
                       },
                       style: {
@@ -576,15 +587,11 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                     placeholder="1999-05-14"
                     value={dateOfBirth}
                     onChangeText={(value) => {
-                      const next = sanitizeDateOfBirth(value);
+                      const { value: next, error } = filterDateOfBirthInput(value);
                       setDateOfBirth(next);
-                      setFieldErrors((prev) => ({
-                        ...prev,
-                        dateOfBirth: liveDateOfBirthError(next) || '',
-                      }));
+                      setFieldError('dateOfBirth', error);
                     }}
                     keyboardType="number-pad"
-                    maxLength={10}
                     error={fieldErrors.dateOfBirth}
                   />
                 )}
@@ -602,6 +609,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                   options={provinceOptions}
                   onSelect={(val) => {
                     setProvince(val);
+                    setFieldError('province');
                     setDistrict('');
                     setMunicipality('');
                   }}
@@ -618,6 +626,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                   disabled={!province}
                   onSelect={(val) => {
                     setDistrict(val);
+                    setFieldError('district');
                     setMunicipality('');
                   }}
                   error={fieldErrors.district}
@@ -631,7 +640,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                   }
                   options={municipalityOptions}
                   disabled={!district}
-                  onSelect={setMunicipality}
+                  onSelect={selectField('municipality', setMunicipality)}
                   error={fieldErrors.municipality}
                 />
 
@@ -646,9 +655,11 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                       iconName="business-outline"
                       placeholder="e.g. Nepal Red Cross Society"
                       value={organizationName}
-                      onChangeText={(value) =>
-                        setOrganizationName(sanitizeOrganizationName(value))
-                      }
+                      onChangeText={filterField(
+                        'organizationName',
+                        filterOrganizationNameInput,
+                        setOrganizationName
+                      )}
                       error={fieldErrors.organizationName}
                     />
                     <SelectModal
@@ -657,7 +668,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                       value={organizationType}
                       placeholder="Select Organization Type"
                       options={RESCUER_ORGANIZATION_TYPES}
-                      onSelect={setOrganizationType}
+                      onSelect={selectField('organizationType', setOrganizationType)}
                       error={fieldErrors.organizationType}
                     />
                     <SelectModal
@@ -666,7 +677,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                       value={designation}
                       placeholder="Select Designation / Rank"
                       options={RESCUER_DESIGNATIONS}
-                      onSelect={setDesignation}
+                      onSelect={selectField('designation', setDesignation)}
                       error={fieldErrors.designation}
                     />
                   </View>
@@ -692,7 +703,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                   subtitle="Clear photo showing front details (JPEG/PNG/WEBP, max 5 MB)"
                   required
                   value={citizenshipFront}
-                  onChange={setCitizenshipFront}
+                  onChange={selectField('citizenshipFront', setCitizenshipFront)}
                   error={fieldErrors.citizenshipFront}
                 />
                 <DocumentUploadCard
@@ -700,7 +711,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                   subtitle="Clear photo showing back details (JPEG/PNG/WEBP, max 5 MB)"
                   required
                   value={citizenshipBack}
-                  onChange={setCitizenshipBack}
+                  onChange={selectField('citizenshipBack', setCitizenshipBack)}
                   error={fieldErrors.citizenshipBack}
                 />
 
@@ -711,7 +722,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                       subtitle="Issued by your emergency response agency or NGO"
                       required
                       value={employeeIdCard}
-                      onChange={setEmployeeIdCard}
+                      onChange={selectField('employeeIdCard', setEmployeeIdCard)}
                       error={fieldErrors.employeeIdCard}
                     />
                     <DocumentUploadCard
@@ -719,7 +730,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                       subtitle="Training certificate or official deployment authorization"
                       required
                       value={professionalCertificate}
-                      onChange={setProfessionalCertificate}
+                      onChange={selectField('professionalCertificate', setProfessionalCertificate)}
                       error={fieldErrors.professionalCertificate}
                     />
                   </>
@@ -736,7 +747,10 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                   iconName="lock-closed-outline"
                   placeholder="Min 8 chars, letters & numbers"
                   value={password}
-                  onChangeText={setPassword}
+                  onChangeText={(value) => {
+                    setPassword(value);
+                    setFieldErrors((prev) => ({ ...prev, password: '', confirmPassword: '' }));
+                  }}
                   visible={showPassword}
                   onToggleVisible={() => setShowPassword((v) => !v)}
                   error={fieldErrors.password}
@@ -747,7 +761,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                   iconName="shield-checkmark-outline"
                   placeholder="Re-enter your password"
                   value={confirmPassword}
-                  onChangeText={setConfirmPassword}
+                  onChangeText={selectField('confirmPassword', setConfirmPassword)}
                   visible={showPassword}
                   onToggleVisible={() => setShowPassword((v) => !v)}
                   error={fieldErrors.confirmPassword}
@@ -756,19 +770,31 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                 <Text style={styles.consentHeading}>Required Agreements</Text>
                 <ConsentCheckbox
                   checked={termsAccepted}
-                  onToggle={() => setTermsAccepted((v) => !v)}
+                  error={fieldErrors.termsAccepted}
+                  onToggle={() => {
+                    setTermsAccepted((v) => !v);
+                    setFieldError('termsAccepted');
+                  }}
                   title="Terms and Conditions"
                   description="I agree to use SurakshaAI responsibly and submit truthful information."
                 />
                 <ConsentCheckbox
                   checked={privacyAccepted}
-                  onToggle={() => setPrivacyAccepted((v) => !v)}
+                  error={fieldErrors.privacyAccepted}
+                  onToggle={() => {
+                    setPrivacyAccepted((v) => !v);
+                    setFieldError('privacyAccepted');
+                  }}
                   title="Privacy & Retention Notice"
                   description="I understand my personal details and documents are stored securely under a 365-day verification retention policy."
                 />
                 <ConsentCheckbox
                   checked={identityConsentAccepted}
-                  onToggle={() => setIdentityConsentAccepted((v) => !v)}
+                  error={fieldErrors.identityConsentAccepted}
+                  onToggle={() => {
+                    setIdentityConsentAccepted((v) => !v);
+                    setFieldError('identityConsentAccepted');
+                  }}
                   title="Identity Verification Consent"
                   description="I consent to SurakshaAI administrators reviewing my uploaded documents for account verification."
                 />
@@ -900,6 +926,16 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 12,
     marginBottom: 10,
+  },
+  consentBoxError: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#DC2626',
+  },
+  consentError: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#DC2626',
+    marginTop: 4,
   },
   consentBoxChecked: {
     backgroundColor: '#F0F9FF',
