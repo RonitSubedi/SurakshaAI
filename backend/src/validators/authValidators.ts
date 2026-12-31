@@ -12,62 +12,51 @@ const passwordSchema = z
   .regex(/[A-Za-z]/, 'Password must contain at least one letter.')
   .regex(/[0-9]/, 'Password must contain at least one number.');
 
-export const fullNameSchema = z
-  .string()
-  .trim()
-  .min(2, 'Full name must be at least 2 characters.')
-  .max(120, 'Full name is too long.')
-  .regex(/^[A-Za-z]+(?: [A-Za-z]+)*$/, 'Full name can contain letters and spaces only.');
-
 export const phoneSchema = z
   .string()
   .trim()
   .regex(/^\d+$/, 'Phone number can contain numbers only.')
-  .regex(/^9[678]\d{8}$/, 'Enter a valid 10-digit Nepalese mobile number.');
+  .regex(/^9[678]\d{8}$/, 'Phone number must be 10 digits and start with 96, 97, or 98.');
 
-export const addressPartSchema = (label: string) =>
-  z
+function isValidDateOfBirth(value: string): boolean {
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  // Allow one extra day so a date that is already today in Nepal is accepted.
+  const latest = Date.now() + 24 * 60 * 60 * 1000;
+  return (
+    year >= 1900 &&
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day &&
+    date.getTime() <= latest
+  );
+}
+
+export function placeSchema(label: string) {
+  return z
     .string()
     .trim()
     .min(2, `${label} is required.`)
     .max(120, `${label} is too long.`)
-    .regex(
-      /^[A-Za-z0-9][A-Za-z0-9\s,./#()-]{1,118}$/,
-      `${label} contains invalid characters.`
-    )
-    .regex(/[A-Za-z]/, `${label} must include letters.`);
+    .regex(/^[A-Za-z][A-Za-z .'-]*$/, `${label} contains invalid characters.`);
+}
 
-const organizationSchema = (label: string, max: number) =>
-  z
+function organizationSchema(label: string, max: number) {
+  return z
     .string()
     .trim()
     .min(2, `${label} is required.`)
     .max(max, `${label} is too long.`)
     .regex(/^[A-Za-z0-9][A-Za-z0-9 &.,'()/-]*$/, `${label} contains invalid characters.`)
     .regex(/[A-Za-z]/, `${label} must include letters.`);
-
-function isValidDateOfBirth(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year, month, day] = value.split('-').map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    return false;
-  }
-  if (year < 1900) return false;
-  const now = new Date();
-  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  return date.getTime() <= todayUtc;
 }
 
-const dateOfBirthSchema = z
+export const fullNameSchema = z
   .string()
   .trim()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date of birth must be in YYYY-MM-DD format.')
-  .refine(isValidDateOfBirth, 'Enter a valid date of birth that is not in the future.');
+  .min(2, 'Full name must be at least 2 characters.')
+  .max(120, 'Full name is too long.')
+  .regex(/^[A-Za-z]+(?: [A-Za-z]+)*$/, 'Full name can contain letters and spaces only.');
 
 const baseRegistrationFields = {
   fullName: fullNameSchema,
@@ -78,16 +67,16 @@ const baseRegistrationFields = {
     .email('Please provide a valid email address.')
     .toLowerCase(),
   phone: phoneSchema,
-  dateOfBirth: dateOfBirthSchema,
-  province: addressPartSchema('Province'),
-  district: addressPartSchema('District'),
-  municipality: addressPartSchema('Municipality'),
+  dateOfBirth: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date of birth must be in YYYY-MM-DD format.')
+    .refine(isValidDateOfBirth, 'Enter a valid date of birth.'),
+  province: placeSchema('Province'),
+  district: placeSchema('District'),
+  municipality: placeSchema('Municipality'),
   password: passwordSchema,
   confirmPassword: z.string(),
-  emailVerificationToken: z
-    .string({ required_error: 'Verify your email before completing registration.' })
-    .trim()
-    .min(20, 'Verify your email before completing registration.'),
   termsAccepted: booleanFromForm.refine((val) => val === true, {
     message: 'You must accept the Terms and Conditions.',
   }),
@@ -115,13 +104,8 @@ export const rescuerRegistrationSchema = z
     employeeId: z
       .string()
       .trim()
-      .max(60)
-      .regex(
-        /^[A-Za-z0-9][A-Za-z0-9/-]{1,59}$/,
-        'Employee ID can contain letters, numbers, hyphens, and slashes only.'
-      )
-      .optional()
-      .or(z.literal('')),
+      .regex(/^(?:[A-Za-z0-9][A-Za-z0-9/-]{0,59})?$/, 'Enter a valid employee ID.')
+      .optional(),
   })
   .refine((data) => data.password === data.confirmPassword, {
     message: 'Passwords do not match.',
@@ -174,18 +158,15 @@ export const resetPasswordSchema = z
     path: ['confirmPassword'],
   });
 
-export const sendEmailOtpSchema = z.object({
-  email: z.string().trim().max(254, 'Email address is too long.').email('Please enter a valid email address.').toLowerCase(),
-});
-
-export const verifyEmailOtpSchema = z.object({
-  email: z.string().trim().email('Please enter a valid email address.').toLowerCase(),
-  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code.'),
-});
-
 export const verifyEmailSchema = z.object({
   email: z.string().trim().email('Please enter a valid email address.').toLowerCase(),
-  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit verification code.'),
+  code: z.string().trim().regex(/^\d{6}$/, '6-digit verification code is required.'),
+});
+
+export const verifyRegistrationOtpSchema = verifyEmailSchema;
+
+export const resendRegistrationOtpSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address.').toLowerCase(),
 });
 
 export const adminDecisionReasonSchema = z.object({
@@ -217,9 +198,9 @@ export const updateProfileSchema = z.object({
   phone: phoneSchema.optional(),
   address: z
     .object({
-      province: addressPartSchema('Province'),
-      district: addressPartSchema('District'),
-      municipality: addressPartSchema('Municipality'),
+      province: placeSchema('Province'),
+      district: placeSchema('District'),
+      municipality: placeSchema('Municipality'),
     })
     .optional(),
   avatarDataUrl: z

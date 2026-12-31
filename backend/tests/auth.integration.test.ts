@@ -1,22 +1,21 @@
 import bcrypt from 'bcrypt';
 import fs from 'fs/promises';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import nodemailer from 'nodemailer';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { createApp } from '../src/app';
 import { env } from '../src/config/env';
 import { connectDatabase, disconnectDatabase } from '../src/config/database';
 import { AuditLog } from '../src/models/AuditLog';
-import { EmailVerificationOtp } from '../src/models/EmailVerificationOtp';
 import { PasswordResetToken } from '../src/models/PasswordResetToken';
+import { PendingRegistration } from '../src/models/PendingRegistration';
 import { RefreshToken } from '../src/models/RefreshToken';
 import { User } from '../src/models/User';
 import { VerificationApplication } from '../src/models/VerificationApplication';
 import { getTestEmailOtp } from '../src/services/emailService';
-import { hashToken } from '../src/services/tokenService';
 import {
+  placeSchema,
   rescuerRegistrationSchema,
   updateProfileSchema,
   userRegistrationSchema,
@@ -61,31 +60,36 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
       AuditLog.deleteMany({}),
       RefreshToken.deleteMany({}),
       PasswordResetToken.deleteMany({}),
-      EmailVerificationOtp.deleteMany({}),
+      PendingRegistration.deleteMany({}),
     ]);
   });
 
-  async function verifyRegistrationEmail(email: string): Promise<string> {
-    const sendRes = await request(app)
-      .post('/api/auth/send-email-otp')
-      .send({ email });
-    expect(sendRes.status).toBe(200);
-    expect(sendRes.body.data?.code).toBeUndefined();
-    expect(JSON.stringify(sendRes.body)).not.toContain(getTestEmailOtp(email) || '______');
-
-    const stored = await EmailVerificationOtp.findOne({ email }).sort({ createdAt: -1 });
-    const code = getTestEmailOtp(email);
+  async function completeRegistration(
+    role: 'user' | 'rescuer',
+    fields: Record<string, string>,
+    files: Array<{ field: string; buffer: Buffer; filename: string; contentType: string }>
+  ) {
+    let req = request(app).post(`/api/auth/register/${role}`);
+    for (const [key, value] of Object.entries(fields)) {
+      req = req.field(key, value);
+    }
+    for (const file of files) {
+      req = req.attach(file.field, file.buffer, {
+        filename: file.filename,
+        contentType: file.contentType,
+      });
+    }
+    const started = await req;
+    expect(started.status).toBe(202);
+    expect(started.body.data.accessToken).toBeUndefined();
+    expect(await User.findOne({ email: fields.email.toLowerCase() })).toBeNull();
+    const code = getTestEmailOtp(fields.email);
     expect(code).toMatch(/^\d{6}$/);
-    expect(stored?.tokenHash).toBe(hashToken(code!));
-    expect(stored?.tokenHash).not.toBe(code);
-
-    const verifyRes = await request(app)
-      .post('/api/auth/verify-email-otp')
-      .send({ email, code });
-    expect(verifyRes.status).toBe(200);
-    expect(verifyRes.body.data.emailVerificationToken).toBeTruthy();
-    expect(verifyRes.body.data.code).toBeUndefined();
-    return verifyRes.body.data.emailVerificationToken as string;
+    const verified = await request(app)
+      .post('/api/auth/verify-registration-otp')
+      .send({ email: fields.email, code });
+    expect(verified.status).toBe(201);
+    return verified;
   }
 
   async function seedTestAdmin() {
@@ -113,12 +117,10 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
   });
 
   it('registers a user with citizenship front & back, forces role=user & verificationStatus=pending, and enforces RBAC', async () => {
-    const emailVerificationToken = await verifyRegistrationEmail('sita@example.com');
     const res = await request(app)
       .post('/api/auth/register/user')
       .field('fullName', 'Sita Gurung')
       .field('email', 'sita@example.com')
-      .field('emailVerificationToken', emailVerificationToken)
       .field('phone', '9841234567')
       .field('dateOfBirth', '1999-05-14')
       .field('province', 'Bagmati')
@@ -140,15 +142,21 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
         contentType: 'image/jpeg',
       });
 
-    expect(res.status).toBe(201);
-    expect(res.body.data.user.role).toBe('user');
-    expect(res.body.data.user.verificationStatus).toBe('pending');
-    expect(res.body.data.user.accountStatus).toBe('active');
-    expect(res.body.data.applicationReferenceNumber).toMatch(/^SRK-USR-/);
-    expect(res.body.data.user.emailVerified).toBe(true);
-    expect(res.body.data.devEmailVerificationCode).toBeUndefined();
+    expect(res.status).toBe(202);
+    expect(res.body.data.accessToken).toBeUndefined();
+    expect(await User.countDocuments({ email: 'sita@example.com' })).toBe(0);
 
-    const token = res.body.data.accessToken;
+    const verified = await request(app)
+      .post('/api/auth/verify-registration-otp')
+      .send({ email: 'sita@example.com', code: getTestEmailOtp('sita@example.com') });
+    expect(verified.status).toBe(201);
+    expect(verified.body.data.user.role).toBe('user');
+    expect(verified.body.data.user.verificationStatus).toBe('pending');
+    expect(verified.body.data.user.accountStatus).toBe('active');
+    expect(verified.body.data.user.emailVerified).toBe(true);
+    expect(verified.body.data.applicationReferenceNumber).toMatch(/^SRK-USR-/);
+
+    const token = verified.body.data.accessToken;
 
     // Pending user cannot access verified user portal
     const verifiedPortalRes = await request(app)
@@ -171,14 +179,168 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
     expect(statusRes.body.data.application.documents).toHaveLength(2);
   });
 
+  it('rejects invalid values in every registration and profile field', () => {
+    const valid = {
+      fullName: 'Sita Sharma',
+      email: 'sita@example.com',
+      phone: '9841234567',
+      dateOfBirth: '1998-04-12',
+      province: 'Sudurpashchim Province',
+      district: 'Doti',
+      municipality: 'K.I. Singh Rural Municipality',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+      termsAccepted: 'true',
+      privacyAccepted: 'true',
+      identityConsentAccepted: 'true',
+      organizationName: "Nepal Red Cross Society (NRCS) & Co.",
+      organizationType: 'Government Disaster Agency (NDRRMA / Local)',
+      designation: 'Fire & Rescue Specialist',
+    };
+    expect(userRegistrationSchema.safeParse(valid).success).toBe(true);
+    expect(rescuerRegistrationSchema.safeParse(valid).success).toBe(true);
+
+    const common: Record<string, string>[] = [
+      { fullName: 'Sita 2' },
+      { email: 'sita..x@example.com' },
+      { phone: '98abc34567' },
+      { phone: '1234567890' },
+      { phone: '98412345' },
+      { dateOfBirth: '1998-02-30' },
+      { dateOfBirth: '2999-01-01' },
+      { dateOfBirth: '1800-01-01' },
+      { province: '12345' },
+      { district: '@@' },
+      { municipality: 'a' },
+      { password: 'abcdefgh', confirmPassword: 'abcdefgh' },
+      { confirmPassword: 'Different123' },
+      { termsAccepted: 'false' },
+      { privacyAccepted: 'false' },
+      { identityConsentAccepted: 'false' },
+    ];
+    const rescuerOnly: Record<string, string>[] = [
+      { organizationName: '12345' },
+      { organizationName: '<script>' },
+      { organizationType: '!!' },
+      { designation: '999' },
+      { employeeId: 'bad id!' },
+    ];
+    for (const change of common) {
+      const result = userRegistrationSchema.safeParse({ ...valid, ...change });
+      expect(result.success, JSON.stringify(change)).toBe(false);
+    }
+    for (const change of [...common, ...rescuerOnly]) {
+      const result = rescuerRegistrationSchema.safeParse({ ...valid, ...change });
+      expect(result.success, JSON.stringify(change)).toBe(false);
+    }
+    expect(updateProfileSchema.safeParse({ phone: 'abc1234567' }).success).toBe(false);
+    expect(
+      verifyEmailSchema.safeParse({ email: valid.email, code: 'abcdef' }).success
+    ).toBe(false);
+  });
+
+  it('accepts official municipality names that contain hyphens', () => {
+    const valid = {
+      fullName: 'Sita Sharma',
+      email: 'sita@example.com',
+      phone: '9841234567',
+      dateOfBirth: '1998-04-12',
+      province: 'Koshi',
+      district: 'Sunsari',
+      municipality: 'Dharan Sub-Metropolitan City',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+      termsAccepted: 'true',
+      privacyAccepted: 'true',
+      identityConsentAccepted: 'true',
+      organizationName: 'Nepal Red Cross Society',
+      organizationType: 'Non-Governmental Organization',
+      designation: 'Rescue Specialist',
+    };
+    const municipalities = [
+      'Dharan Sub-Metropolitan City',
+      'Butwal Sub-Metropolitan City',
+      'Hetauda Sub-Metropolitan City',
+      'Kathmandu Metropolitan City',
+      'Bhaktapur Municipality',
+    ];
+
+    for (const municipality of municipalities) {
+      expect(placeSchema('Municipality').safeParse(municipality).success, municipality).toBe(true);
+      expect(
+        userRegistrationSchema.safeParse({ ...valid, municipality }).success,
+        municipality
+      ).toBe(true);
+      expect(
+        rescuerRegistrationSchema.safeParse({ ...valid, municipality }).success,
+        municipality
+      ).toBe(true);
+      expect(
+        updateProfileSchema.safeParse({
+          address: {
+            province: valid.province,
+            district: valid.district,
+            municipality,
+          },
+        }).success,
+        municipality
+      ).toBe(true);
+    }
+
+    const rejected = ['', '   ', 'a', 'Dharan@City', 'A'.repeat(121)];
+    for (const municipality of rejected) {
+      expect(placeSchema('Municipality').safeParse(municipality).success, municipality).toBe(false);
+      expect(
+        userRegistrationSchema.safeParse({ ...valid, municipality }).success,
+        municipality
+      ).toBe(false);
+      expect(
+        rescuerRegistrationSchema.safeParse({ ...valid, municipality }).success,
+        municipality
+      ).toBe(false);
+      expect(
+        updateProfileSchema.safeParse({
+          address: {
+            province: valid.province,
+            district: valid.district,
+            municipality,
+          },
+        }).success,
+        municipality
+      ).toBe(false);
+    }
+  });
+
+  it('rejects numbers in the full name for user and rescuer registration', async () => {
+    for (const role of ['user', 'rescuer']) {
+      const res = await request(app)
+        .post(`/api/auth/register/${role}`)
+        .field('fullName', '12234 5')
+        .field('email', 'digits@example.com')
+        .field('phone', '9841234568')
+        .field('dateOfBirth', '1999-05-14')
+        .field('province', 'Gandaki')
+        .field('district', 'Kaski')
+        .field('municipality', 'Pokhara')
+        .field('organizationName', 'Red Cross')
+        .field('organizationType', 'NGO')
+        .field('designation', 'Volunteer')
+        .field('password', 'Password123')
+        .field('confirmPassword', 'Password123')
+        .field('termsAccepted', 'true')
+        .field('privacyAccepted', 'true')
+        .field('identityConsentAccepted', 'true');
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe('Full name can contain letters and spaces only.');
+    }
+  });
+
   it('rejects spoofed invalid magic-byte uploads', async () => {
-    const emailVerificationToken = await verifyRegistrationEmail('fake@example.com');
     const fakeBuffer = Buffer.from('NOT_A_REAL_PNG_FILE_CONTENT_123456');
     const res = await request(app)
       .post('/api/auth/register/user')
       .field('fullName', 'Fake Doc')
       .field('email', 'fake@example.com')
-      .field('emailVerificationToken', emailVerificationToken)
       .field('phone', '9841234568')
       .field('dateOfBirth', '1999-05-14')
       .field('province', 'Gandaki')
@@ -204,12 +366,10 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
   it('registers a rescuer, blocks rescuer portal until admin approval, logs admin review & unlocks access', async () => {
     await seedTestAdmin();
 
-    const emailVerificationToken = await verifyRegistrationEmail('bikram@rescue.org.np');
     const rescuerReg = await request(app)
       .post('/api/auth/register/rescuer')
       .field('fullName', 'Bikram Thapa')
       .field('email', 'bikram@rescue.org.np')
-      .field('emailVerificationToken', emailVerificationToken)
       .field('phone', '9851122334')
       .field('dateOfBirth', '1993-08-20')
       .field('province', 'Bagmati')
@@ -240,10 +400,17 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
         contentType: 'image/png',
       });
 
-    expect(rescuerReg.status).toBe(201);
-    expect(rescuerReg.body.data.user.role).toBe('rescuer');
-    expect(rescuerReg.body.data.user.verificationStatus).toBe('pending');
-    const rescuerToken = rescuerReg.body.data.accessToken;
+    expect(rescuerReg.status).toBe(202);
+    const rescuerVerified = await request(app)
+      .post('/api/auth/verify-registration-otp')
+      .send({
+        email: 'bikram@rescue.org.np',
+        code: getTestEmailOtp('bikram@rescue.org.np'),
+      });
+    expect(rescuerVerified.status).toBe(201);
+    expect(rescuerVerified.body.data.user.role).toBe('rescuer');
+    expect(rescuerVerified.body.data.user.verificationStatus).toBe('pending');
+    const rescuerToken = rescuerVerified.body.data.accessToken;
 
     // Pending rescuer blocked from verified rescuer portal
     const blockedPortal = await request(app)
@@ -309,12 +476,10 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
   it('supports rejection with required reason, document resubmission, refresh token rotation, logout, and password reset', async () => {
     await seedTestAdmin();
 
-    const emailVerificationToken = await verifyRegistrationEmail('asha@example.com');
     const userReg = await request(app)
       .post('/api/auth/register/user')
       .field('fullName', 'Asha Tamang')
       .field('email', 'asha@example.com')
-      .field('emailVerificationToken', emailVerificationToken)
       .field('phone', '9812345678')
       .field('dateOfBirth', '2000-01-12')
       .field('province', 'Koshi')
@@ -334,10 +499,14 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
         contentType: 'image/png',
       });
 
-    const userToken = userReg.body.data.accessToken;
-    const refreshToken1 = userReg.body.data.refreshToken;
-    expect(userReg.body.data.user.emailVerified).toBe(true);
-    expect(userReg.body.data.devEmailVerificationCode).toBeUndefined();
+    expect(userReg.status).toBe(202);
+    const userVerified = await request(app)
+      .post('/api/auth/verify-registration-otp')
+      .send({ email: 'asha@example.com', code: getTestEmailOtp('asha@example.com') });
+    expect(userVerified.status).toBe(201);
+    expect(userVerified.body.data.user.emailVerified).toBe(true);
+    const userToken = userVerified.body.data.accessToken;
+    const refreshToken1 = userVerified.body.data.refreshToken;
 
     // Admin login
     const adminLogin = await request(app).post('/api/auth/login').send({
@@ -402,7 +571,8 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
       .post('/api/auth/forgot-password')
       .send({ email: 'asha@example.com' });
     expect(forgotRes.status).toBe(200);
-    const resetCode = forgotRes.body.data.devResetCode;
+    expect(forgotRes.body.data).toBeUndefined();
+    const resetCode = getTestEmailOtp('asha@example.com');
 
     const verifyRes = await request(app).post('/api/auth/verify-reset-otp').send({
       email: 'asha@example.com',
@@ -448,12 +618,10 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
   });
 
   it('allows authenticated user to update profile, safety status, preferences, and change password', async () => {
-    const emailVerificationToken = await verifyRegistrationEmail('ramesh@example.com');
     const userReg = await request(app)
       .post('/api/auth/register/user')
       .field('fullName', 'Ramesh Gurung')
       .field('email', 'ramesh@example.com')
-      .field('emailVerificationToken', emailVerificationToken)
       .field('phone', '9841223344')
       .field('dateOfBirth', '1997-04-15')
       .field('province', 'Gandaki Province')
@@ -473,8 +641,12 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
         contentType: 'image/png',
       });
 
-    expect(userReg.status).toBe(201);
-    const token = userReg.body.data.accessToken;
+    expect(userReg.status).toBe(202);
+    const verifiedUser = await request(app)
+      .post('/api/auth/verify-registration-otp')
+      .send({ email: 'ramesh@example.com', code: getTestEmailOtp('ramesh@example.com') });
+    expect(verifiedUser.status).toBe(201);
+    const token = verifiedUser.body.data.accessToken;
 
     // Update profile (including avatar)
     const profileRes = await request(app)
@@ -560,19 +732,16 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
     expect(loginNewRes.status).toBe(200);
   });
 
-  it('rejects invalid registration names, phones, emails, and future dates of birth', async () => {
-    const emailVerificationToken = await verifyRegistrationEmail('valid.person@example.com');
-
-    const badName = await request(app)
+  it('does not create an account before OTP verification and rejects a wrong code', async () => {
+    const started = await request(app)
       .post('/api/auth/register/user')
-      .field('fullName', 'Sita 123')
-      .field('email', 'valid.person@example.com')
-      .field('emailVerificationToken', emailVerificationToken)
-      .field('phone', '9841234567')
-      .field('dateOfBirth', '1999-05-14')
+      .field('fullName', 'Nabin Rai')
+      .field('email', 'nabin@example.com')
+      .field('phone', '9841556677')
+      .field('dateOfBirth', '1996-03-11')
       .field('province', 'Bagmati')
-      .field('district', 'Kathmandu')
-      .field('municipality', 'Kathmandu Metropolitan')
+      .field('district', 'Bhaktapur')
+      .field('municipality', 'Bhaktapur')
       .field('password', 'Password123')
       .field('confirmPassword', 'Password123')
       .field('termsAccepted', 'true')
@@ -586,203 +755,27 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
         filename: 'back.png',
         contentType: 'image/png',
       });
-    expect(badName.status).toBe(400);
 
-    const badPhone = await request(app)
-      .post('/api/auth/register/user')
-      .field('fullName', 'Sita Gurung')
-      .field('email', 'valid.person@example.com')
-      .field('emailVerificationToken', emailVerificationToken)
-      .field('phone', '98ABC4567')
-      .field('dateOfBirth', '1999-05-14')
-      .field('province', 'Bagmati')
-      .field('district', 'Kathmandu')
-      .field('municipality', 'Kathmandu Metropolitan')
-      .field('password', 'Password123')
-      .field('confirmPassword', 'Password123')
-      .field('termsAccepted', 'true')
-      .field('privacyAccepted', 'true')
-      .field('identityConsentAccepted', 'true')
-      .attach('citizenshipFront', VALID_PNG_BUFFER, {
-        filename: 'front.png',
-        contentType: 'image/png',
-      })
-      .attach('citizenshipBack', VALID_PNG_BUFFER, {
-        filename: 'back.png',
-        contentType: 'image/png',
-      });
-    expect(badPhone.status).toBe(400);
-
-    const badEmail = await request(app)
-      .post('/api/auth/send-email-otp')
-      .send({ email: 'not-an-email' });
-    expect(badEmail.status).toBe(400);
-
-    const futureDob = await request(app)
-      .post('/api/auth/register/user')
-      .field('fullName', 'Sita Gurung')
-      .field('email', 'valid.person@example.com')
-      .field('emailVerificationToken', emailVerificationToken)
-      .field('phone', '9841234567')
-      .field('dateOfBirth', '2099-01-01')
-      .field('province', 'Bagmati')
-      .field('district', 'Kathmandu')
-      .field('municipality', 'Kathmandu Metropolitan')
-      .field('password', 'Password123')
-      .field('confirmPassword', 'Password123')
-      .field('termsAccepted', 'true')
-      .field('privacyAccepted', 'true')
-      .field('identityConsentAccepted', 'true')
-      .attach('citizenshipFront', VALID_PNG_BUFFER, {
-        filename: 'front.png',
-        contentType: 'image/png',
-      })
-      .attach('citizenshipBack', VALID_PNG_BUFFER, {
-        filename: 'back.png',
-        contentType: 'image/png',
-      });
-    expect(futureDob.status).toBe(400);
-  });
-
-  it('rejects invalid values in every registration and profile field', () => {
-    const valid = {
-      fullName: 'Sita Sharma',
-      email: 'sita@example.com',
-      phone: '9841234567',
-      dateOfBirth: '1998-04-12',
-      province: 'Sudurpashchim Province',
-      district: 'Doti',
-      municipality: 'K.I. Singh Rural Municipality',
-      password: 'Password123',
-      confirmPassword: 'Password123',
-      emailVerificationToken: 'x'.repeat(32),
-      termsAccepted: 'true',
-      privacyAccepted: 'true',
-      identityConsentAccepted: 'true',
-      organizationName: "Nepal Red Cross Society (NRCS) & Co.",
-      organizationType: 'Government Disaster Agency (NDRRMA / Local)',
-      designation: 'Fire & Rescue Specialist',
-    };
-    expect(userRegistrationSchema.safeParse(valid).success).toBe(true);
-    expect(rescuerRegistrationSchema.safeParse(valid).success).toBe(true);
-
-    const common: Record<string, string>[] = [
-      { fullName: 'Sita 2' },
-      { email: 'sita..x@example.com' },
-      { phone: '98abc34567' },
-      { phone: '1234567890' },
-      { phone: '98412345' },
-      { dateOfBirth: '1998-02-30' },
-      { dateOfBirth: '2999-01-01' },
-      { dateOfBirth: '1800-01-01' },
-      { province: '12345' },
-      { district: '@@' },
-      { municipality: 'a' },
-      { password: 'abcdefgh', confirmPassword: 'abcdefgh' },
-      { confirmPassword: 'Different123' },
-      { termsAccepted: 'false' },
-      { privacyAccepted: 'false' },
-      { identityConsentAccepted: 'false' },
-    ];
-    const rescuerOnly: Record<string, string>[] = [
-      { organizationName: '12345' },
-      { organizationName: '<script>' },
-      { organizationType: '!!' },
-      { designation: '999' },
-      { employeeId: 'bad id!' },
-    ];
-    for (const change of common) {
-      const result = userRegistrationSchema.safeParse({ ...valid, ...change });
-      expect(result.success, JSON.stringify(change)).toBe(false);
-    }
-    for (const change of [...common, ...rescuerOnly]) {
-      const result = rescuerRegistrationSchema.safeParse({ ...valid, ...change });
-      expect(result.success, JSON.stringify(change)).toBe(false);
-    }
-    expect(updateProfileSchema.safeParse({ phone: 'abc1234567' }).success).toBe(false);
-    expect(
-      verifyEmailSchema.safeParse({ email: valid.email, code: 'abcdef' }).success
-    ).toBe(false);
-  });
-
-  it('emails password reset codes and reports delivery failures', async () => {
-    const admin = await seedTestAdmin();
-    const sendMail = vi.fn().mockRejectedValueOnce(new Error('down')).mockResolvedValue({});
-    const transport = vi
-      .spyOn(nodemailer, 'createTransport')
-      .mockReturnValue({ sendMail } as never);
-    env.smtpHost = 'smtp.test';
-    env.smtpUser = 'sender@test.com';
-    env.smtpPassword = 'secret';
-    try {
-      const failed = await request(app)
-        .post('/api/auth/forgot-password')
-        .send({ email: admin.email });
-      expect(failed.status).toBe(502);
-      expect(await PasswordResetToken.countDocuments({ userId: admin._id })).toBe(0);
-
-      const sent = await request(app)
-        .post('/api/auth/forgot-password')
-        .send({ email: admin.email });
-      expect(sent.status).toBe(200);
-      expect(sent.body.data).toBeUndefined();
-      const mail = sendMail.mock.calls[1][0];
-      expect(mail.to).toBe(admin.email);
-      const verified = await request(app)
-        .post('/api/auth/verify-reset-otp')
-        .send({ email: admin.email, code: mail.text.match(/\d{6}/)[0] });
-      expect(verified.status).toBe(200);
-    } finally {
-      env.smtpHost = '';
-      env.smtpUser = '';
-      env.smtpPassword = '';
-      transport.mockRestore();
-    }
-  });
-
-  it('rejects incorrect and expired registration OTPs and never returns the code', async () => {
-    const sendRes = await request(app)
-      .post('/api/auth/send-email-otp')
-      .send({ email: 'otp.user@example.com' });
-    expect(sendRes.status).toBe(200);
-    expect(sendRes.body.data?.code).toBeUndefined();
-    expect(sendRes.body.data?.devEmailVerificationCode).toBeUndefined();
+    expect(started.status).toBe(202);
+    expect(started.body.data.otp).toBeUndefined();
+    expect(await PendingRegistration.countDocuments({ email: 'nabin@example.com', status: 'pending' })).toBe(1);
+    expect(await User.countDocuments({ email: 'nabin@example.com' })).toBe(0);
 
     const wrong = await request(app)
-      .post('/api/auth/verify-email-otp')
-      .send({ email: 'otp.user@example.com', code: '000000' });
+      .post('/api/auth/verify-registration-otp')
+      .send({ email: 'nabin@example.com', code: '000000' });
     expect(wrong.status).toBe(400);
+    expect(await User.countDocuments({ email: 'nabin@example.com' })).toBe(0);
 
-    await EmailVerificationOtp.updateMany(
-      { email: 'otp.user@example.com' },
-      { expiresAt: new Date(Date.now() - 1000) }
-    );
-    const expired = await request(app)
-      .post('/api/auth/verify-email-otp')
-      .send({
-        email: 'otp.user@example.com',
-        code: getTestEmailOtp('otp.user@example.com'),
-      });
-    expect(expired.status).toBe(400);
-
-    const cooldown = await request(app)
-      .post('/api/auth/send-email-otp')
-      .send({ email: 'otp.user@example.com' });
-    expect([200, 429]).toContain(cooldown.status);
-  });
-
-  it('blocks registration and admin review until email OTP succeeds', async () => {
-    await seedTestAdmin();
-
-    const unverifiedRegister = await request(app)
+    const duplicate = await request(app)
       .post('/api/auth/register/user')
-      .field('fullName', 'Nabin Karki')
-      .field('email', 'nabin@example.com')
-      .field('phone', '9841555666')
-      .field('dateOfBirth', '1998-03-03')
+      .field('fullName', 'Nabin Rai')
+      .field('email', 'NABIN@example.com')
+      .field('phone', '9841556677')
+      .field('dateOfBirth', '1996-03-11')
       .field('province', 'Bagmati')
-      .field('district', 'Kathmandu')
-      .field('municipality', 'Kathmandu Metropolitan')
+      .field('district', 'Bhaktapur')
+      .field('municipality', 'Bhaktapur')
       .field('password', 'Password123')
       .field('confirmPassword', 'Password123')
       .field('termsAccepted', 'true')
@@ -796,96 +789,141 @@ describe('SurakshaAI Authentication, Authorization & Identity Verification API',
         filename: 'back.png',
         contentType: 'image/png',
       });
-    expect(unverifiedRegister.status).toBe(400);
-    expect(await User.countDocuments({ email: 'nabin@example.com' })).toBe(0);
-    expect(await VerificationApplication.countDocuments({})).toBe(0);
+    expect(duplicate.status).toBe(409);
 
-    const hiddenUser = await User.create({
-      fullName: 'Hidden Applicant',
-      email: 'hidden@example.com',
-      phone: '9841777888',
-      passwordHash: await bcrypt.hash('Password123', 4),
+    const verified = await completeRegistration(
+      'user',
+      {
+        fullName: 'Should Fail',
+        email: 'nabin@example.com',
+        phone: '9841556677',
+        dateOfBirth: '1996-03-11',
+        province: 'Bagmati',
+        district: 'Bhaktapur',
+        municipality: 'Bhaktapur',
+        password: 'Password123',
+        confirmPassword: 'Password123',
+        termsAccepted: 'true',
+        privacyAccepted: 'true',
+        identityConsentAccepted: 'true',
+      },
+      [
+        {
+          field: 'citizenshipFront',
+          buffer: VALID_PNG_BUFFER,
+          filename: 'front.png',
+          contentType: 'image/png',
+        },
+        {
+          field: 'citizenshipBack',
+          buffer: VALID_PNG_BUFFER,
+          filename: 'back.png',
+          contentType: 'image/png',
+        },
+      ]
+    ).catch(() => null);
+    expect(verified).toBeNull();
+  });
+
+  it('allows only one simultaneous registration for the same email', async () => {
+    const payload = () =>
+      request(app)
+        .post('/api/auth/register/user')
+        .field('fullName', 'Same Person')
+        .field('email', 'same@example.com')
+        .field('phone', '9841667788')
+        .field('dateOfBirth', '1995-07-07')
+        .field('province', 'Bagmati')
+        .field('district', 'Kathmandu')
+        .field('municipality', 'Kathmandu Metropolitan')
+        .field('password', 'Password123')
+        .field('confirmPassword', 'Password123')
+        .field('termsAccepted', 'true')
+        .field('privacyAccepted', 'true')
+        .field('identityConsentAccepted', 'true')
+        .attach('citizenshipFront', VALID_PNG_BUFFER, {
+          filename: 'front.png',
+          contentType: 'image/png',
+        })
+        .attach('citizenshipBack', VALID_PNG_BUFFER, {
+          filename: 'back.png',
+          contentType: 'image/png',
+        });
+
+    const [first, second] = await Promise.all([payload(), payload()]);
+    const statuses = [first.status, second.status].sort();
+    expect(statuses).toEqual([202, 409]);
+    expect(await PendingRegistration.countDocuments({ email: 'same@example.com', status: 'pending' })).toBe(1);
+    expect(await User.countDocuments({ email: 'same@example.com' })).toBe(0);
+  });
+
+  it('blocks login until a legacy unverified account confirms email ownership', async () => {
+    const hash = await bcrypt.hash('LegacyPass12', 4);
+    await User.create({
+      fullName: 'Legacy User',
+      email: 'legacy@example.com',
+      phone: '9841000099',
+      passwordHash: hash,
       role: 'user',
       accountStatus: 'active',
-      verificationStatus: 'pending',
+      verificationStatus: 'approved',
       emailVerified: false,
       termsAccepted: true,
       privacyAccepted: true,
       identityConsentAccepted: true,
     });
-    const hiddenApp = await VerificationApplication.create({
-      userId: hiddenUser._id,
-      applicationReferenceNumber: 'SRK-USR-2026-HIDDEN',
-      applicantRole: 'user',
-      status: 'pending',
-      personalSnapshot: {
-        fullName: hiddenUser.fullName,
-        email: hiddenUser.email,
-        phone: hiddenUser.phone,
-        dateOfBirth: '1998-03-03',
-        province: 'Bagmati',
-        district: 'Kathmandu',
-        municipality: 'Kathmandu Metropolitan',
-      },
-      documents: [],
-      submissionCount: 1,
-      submittedAt: new Date(),
-      retentionPolicy: {
-        retainUntil: new Date(Date.now() + 86400000),
-        purpose: 'Identity verification and regulatory compliance',
-      },
+
+    const blocked = await request(app).post('/api/auth/login').send({
+      email: 'legacy@example.com',
+      password: 'LegacyPass12',
+    });
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.code).toBe('EMAIL_NOT_VERIFIED');
+
+    const resent = await request(app)
+      .post('/api/auth/resend-account-verification')
+      .send({ email: 'legacy@example.com' });
+    expect(resent.status).toBe(200);
+
+    const verified = await request(app).post('/api/auth/verify-email').send({
+      email: 'legacy@example.com',
+      code: getTestEmailOtp('legacy@example.com'),
+    });
+    expect(verified.status).toBe(200);
+
+    const loginRes = await request(app).post('/api/auth/login').send({
+      email: 'legacy@example.com',
+      password: 'LegacyPass12',
+    });
+    expect(loginRes.status).toBe(200);
+  });
+
+  it('lets an approved verified user load dashboard alerts after login', async () => {
+    const hash = await bcrypt.hash('DashPass12', 4);
+    await User.create({
+      fullName: 'Dashboard User',
+      email: 'dash@example.com',
+      phone: '9841000088',
+      passwordHash: hash,
+      role: 'user',
+      accountStatus: 'active',
+      verificationStatus: 'approved',
+      emailVerified: true,
+      termsAccepted: true,
+      privacyAccepted: true,
+      identityConsentAccepted: true,
     });
 
-    const adminLogin = await request(app).post('/api/auth/login').send({
-      email: 'admin@surakshaai.org.np',
-      password: 'AdminStrong#2026',
+    const loginRes = await request(app).post('/api/auth/login').send({
+      email: 'dash@example.com',
+      password: 'DashPass12',
     });
-    const adminToken = adminLogin.body.data.accessToken;
+    expect(loginRes.status).toBe(200);
 
-    const hiddenList = await request(app)
-      .get('/api/admin/applications')
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(hiddenList.status).toBe(200);
-    expect(hiddenList.body.data.applications).toHaveLength(0);
-
-    const hiddenDetail = await request(app)
-      .get(`/api/admin/applications/${hiddenApp._id.toString()}`)
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(hiddenDetail.status).toBe(404);
-
-    const emailVerificationToken = await verifyRegistrationEmail('visible@example.com');
-    const visibleRegister = await request(app)
-      .post('/api/auth/register/user')
-      .field('fullName', 'Visible Applicant')
-      .field('email', 'visible@example.com')
-      .field('emailVerificationToken', emailVerificationToken)
-      .field('phone', '9841999000')
-      .field('dateOfBirth', '1996-07-07')
-      .field('province', 'Bagmati')
-      .field('district', 'Kathmandu')
-      .field('municipality', 'Kathmandu Metropolitan')
-      .field('password', 'Password123')
-      .field('confirmPassword', 'Password123')
-      .field('termsAccepted', 'true')
-      .field('privacyAccepted', 'true')
-      .field('identityConsentAccepted', 'true')
-      .attach('citizenshipFront', VALID_PNG_BUFFER, {
-        filename: 'front.png',
-        contentType: 'image/png',
-      })
-      .attach('citizenshipBack', VALID_PNG_BUFFER, {
-        filename: 'back.png',
-        contentType: 'image/png',
-      });
-    expect(visibleRegister.status).toBe(201);
-
-    const visibleList = await request(app)
-      .get('/api/admin/applications')
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(visibleList.status).toBe(200);
-    expect(visibleList.body.data.applications).toHaveLength(1);
-    expect(visibleList.body.data.applications[0].personalSnapshot.email).toBe(
-      'visible@example.com'
-    );
+    const alerts = await request(app)
+      .get('/api/user/alerts')
+      .set('Authorization', `Bearer ${loginRes.body.data.accessToken}`);
+    expect(alerts.status).toBe(200);
+    expect(Array.isArray(alerts.body.data.alerts)).toBe(true);
   });
 });

@@ -16,6 +16,13 @@ export interface AuthResponsePayload {
   accessToken: string;
   refreshToken: string;
   applicationReferenceNumber?: string;
+  emailCodeSent?: boolean;
+}
+
+export interface PendingRegistrationPayload {
+  email: string;
+  expiresInSeconds: number;
+  resendAfterSeconds: number;
 }
 
 export interface UserRegistrationInput {
@@ -31,7 +38,6 @@ export interface UserRegistrationInput {
   termsAccepted: boolean;
   privacyAccepted: boolean;
   identityConsentAccepted: boolean;
-  emailVerificationToken: string;
   citizenshipFront: PickedDocumentAsset;
   citizenshipBack: PickedDocumentAsset;
 }
@@ -68,7 +74,7 @@ export const authApi = {
 
   async registerUser(
     input: UserRegistrationInput
-  ): Promise<AuthResponsePayload> {
+  ): Promise<PendingRegistrationPayload> {
     const form = new FormData();
     form.append('fullName', input.fullName);
     form.append('email', input.email);
@@ -82,7 +88,6 @@ export const authApi = {
     form.append('termsAccepted', String(input.termsAccepted));
     form.append('privacyAccepted', String(input.privacyAccepted));
     form.append('identityConsentAccepted', String(input.identityConsentAccepted));
-    form.append('emailVerificationToken', input.emailVerificationToken);
 
     appendFileToForm(form, 'citizenshipFront', input.citizenshipFront);
     appendFileToForm(form, 'citizenshipBack', input.citizenshipBack);
@@ -95,7 +100,7 @@ export const authApi = {
 
   async registerRescuer(
     input: RescuerRegistrationInput
-  ): Promise<AuthResponsePayload> {
+  ): Promise<PendingRegistrationPayload> {
     const form = new FormData();
     form.append('fullName', input.fullName);
     form.append('email', input.email);
@@ -115,7 +120,6 @@ export const authApi = {
     form.append('termsAccepted', String(input.termsAccepted));
     form.append('privacyAccepted', String(input.privacyAccepted));
     form.append('identityConsentAccepted', String(input.identityConsentAccepted));
-    form.append('emailVerificationToken', input.emailVerificationToken);
 
     appendFileToForm(form, 'citizenshipFront', input.citizenshipFront);
     appendFileToForm(form, 'citizenshipBack', input.citizenshipBack);
@@ -137,14 +141,9 @@ export const authApi = {
     await apiClient.post('/api/auth/logout', { refreshToken });
   },
 
-  async forgotPassword(
-    email: string
-  ): Promise<{ message: string; devResetCode?: string }> {
+  async forgotPassword(email: string): Promise<{ message: string }> {
     const res = await apiClient.post('/api/auth/forgot-password', { email });
-    return {
-      message: res.data.message,
-      devResetCode: res.data.data?.devResetCode,
-    };
+    return { message: res.data.message };
   },
 
   async verifyResetOtp(email: string, code: string): Promise<string> {
@@ -196,22 +195,25 @@ export const authApi = {
     }
   },
 
-  async sendEmailOtp(email: string): Promise<{
-    message: string;
-    expiresInSeconds?: number;
-    resendAfterSeconds?: number;
-  }> {
-    const res = await apiClient.post('/api/auth/send-email-otp', { email });
-    return {
-      message: res.data.message,
-      expiresInSeconds: res.data.data?.expiresInSeconds,
-      resendAfterSeconds: res.data.data?.resendAfterSeconds,
-    };
+  async verifyRegistrationOtp(
+    email: string,
+    code: string
+  ): Promise<AuthResponsePayload> {
+    const res = await apiClient.post('/api/auth/verify-registration-otp', { email, code });
+    return res.data.data;
   },
 
-  async verifyEmailOtp(email: string, code: string): Promise<string> {
-    const res = await apiClient.post('/api/auth/verify-email-otp', { email, code });
-    return res.data.data.emailVerificationToken as string;
+  async resendRegistrationOtp(email: string): Promise<{
+    message: string;
+    expiresInSeconds: number;
+    resendAfterSeconds: number;
+  }> {
+    const res = await apiClient.post('/api/auth/resend-registration-otp', { email });
+    return {
+      message: res.data.message,
+      expiresInSeconds: res.data.data?.expiresInSeconds || 600,
+      resendAfterSeconds: res.data.data?.resendAfterSeconds || 60,
+    };
   },
 
   async verifyEmail(email: string, code: string): Promise<AuthUser> {
@@ -219,15 +221,14 @@ export const authApi = {
     return res.data.data.user;
   },
 
-  async resendEmailVerification(): Promise<{
-    message: string;
-    resendAfterSeconds?: number;
-  }> {
+  async resendAccountVerification(email: string): Promise<string> {
+    const res = await apiClient.post('/api/auth/resend-account-verification', { email });
+    return res.data.message;
+  },
+
+  async resendEmailVerification(): Promise<{ message: string }> {
     const res = await apiClient.post('/api/auth/resend-verification');
-    return {
-      message: res.data.message,
-      resendAfterSeconds: res.data.data?.resendAfterSeconds,
-    };
+    return { message: res.data.message };
   },
 
   async getVerificationStatus(): Promise<{

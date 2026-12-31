@@ -12,7 +12,7 @@ import {
   storePrivateDocument,
 } from '../services/storageService';
 import { serializeUser } from '../services/userSerializer';
-import { addressPartSchema, fullNameSchema, phoneSchema } from '../validators/authValidators';
+import { fullNameSchema, phoneSchema, placeSchema } from '../validators/authValidators';
 
 type UploadedFileMap = Record<string, Express.Multer.File[]>;
 
@@ -260,7 +260,7 @@ export async function resubmitApplication(
       ['municipality', 'Municipality'],
     ] as const) {
       if (!body[field]) continue;
-      const parsedPlace = addressPartSchema(label).safeParse(body[field]);
+      const parsedPlace = placeSchema(label).safeParse(body[field]);
       if (!parsedPlace.success) {
         res.status(400).json({
           success: false,

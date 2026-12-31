@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { TextInput } from 'react-native';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -24,11 +24,6 @@ import { BrandColors } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
 import { authApi } from '@/services/authentication/authApi';
 import { PickedDocumentAsset } from '@/types/auth';
-import { BrandHeader } from '@/components/common/BrandHeader';
-import { DocumentUploadCard } from '@/components/cards/DocumentUploadCard';
-import { FormField, PasswordField } from '@/components/forms/FormField';
-import { SelectModal } from '@/components/forms/SelectModal';
-import { StepIndicator } from '@/components/forms/StepIndicator';
 import {
   FilteredInput,
   filterDateOfBirthInput,
@@ -36,8 +31,6 @@ import {
   filterFullNameInput,
   filterOrganizationNameInput,
   filterPhoneInput,
-  sanitizeOtp,
-  todayIsoDate,
   validateConfirmPassword,
   validateDateOfBirth,
   validateEmail,
@@ -45,7 +38,13 @@ import {
   validateOrganizationName,
   validatePassword,
   validatePhone,
+  sanitizeOtp,
 } from '@/utils/formValidation';
+import { BrandHeader } from '@/components/common/BrandHeader';
+import { DocumentUploadCard } from '@/components/cards/DocumentUploadCard';
+import { FormField, PasswordField } from '@/components/forms/FormField';
+import { SelectModal } from '@/components/forms/SelectModal';
+import { StepIndicator } from '@/components/forms/StepIndicator';
 
 interface RegistrationWizardProps {
   applicantType: 'user' | 'rescuer';
@@ -99,22 +98,33 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
     : ['Personal', 'Address', 'Citizenship', 'Security'];
 
   const [step, setStep] = useState(0);
+  const [awaitingOtp, setAwaitingOtp] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpEmail, setOtpEmail] = useState('');
+  const [resendSeconds, setResendSeconds] = useState(0);
+  const [otpExpiresAt, setOtpExpiresAt] = useState<number | null>(null);
+  const [otpNow, setOtpNow] = useState(Date.now());
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (resendSeconds <= 0) return;
+    const timer = setTimeout(() => setResendSeconds((value) => value - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendSeconds]);
+
+  useEffect(() => {
+    if (!awaitingOtp) return;
+    const timer = setInterval(() => setOtpNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [awaitingOtp]);
 
   // Step 1: Personal
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [emailVerificationToken, setEmailVerificationToken] = useState('');
-  const [verifiedEmail, setVerifiedEmail] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpBusy, setOtpBusy] = useState(false);
-  const [otpMessage, setOtpMessage] = useState<string | null>(null);
-  const [resendSeconds, setResendSeconds] = useState(0);
 
   // Step 2: Address (+ Organization for Rescuer)
   const [province, setProvince] = useState('');
@@ -170,80 +180,6 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
       setFieldError(field);
     };
 
-  const emailIsVerified =
-    Boolean(emailVerificationToken) &&
-    verifiedEmail === email.trim().toLowerCase();
-
-  useEffect(() => {
-    if (resendSeconds <= 0) return;
-    const timer = setTimeout(() => setResendSeconds((value) => value - 1), 1000);
-    return () => clearTimeout(timer);
-  }, [resendSeconds]);
-
-  const resetEmailVerification = () => {
-    setEmailVerificationToken('');
-    setVerifiedEmail('');
-    setOtpSent(false);
-    setOtpCode('');
-    setOtpMessage(null);
-    setResendSeconds(0);
-  };
-
-  const handleSendOtp = async () => {
-    const emailError = validateEmail(email);
-    if (emailError) {
-      setFieldErrors((prev) => ({ ...prev, email: emailError }));
-      return;
-    }
-    setOtpBusy(true);
-    setOtpMessage(null);
-    setFormError(null);
-    try {
-      const res = await authApi.sendEmailOtp(email.trim().toLowerCase());
-      setOtpSent(true);
-      setOtpCode('');
-      setResendSeconds(res.resendAfterSeconds || 60);
-      setOtpMessage(res.message);
-    } catch (err) {
-      setOtpMessage(extractApiErrorMessage(err));
-    } finally {
-      setOtpBusy(false);
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    if (!/^\d{6}$/.test(otpCode)) {
-      setFieldErrors((prev) => ({
-        ...prev,
-        otpCode: 'Enter the 6-digit code from your email.',
-      }));
-      return;
-    }
-    setOtpBusy(true);
-    setOtpMessage(null);
-    try {
-      const token = await authApi.verifyEmailOtp(
-        email.trim().toLowerCase(),
-        otpCode
-      );
-      setEmailVerificationToken(token);
-      setVerifiedEmail(email.trim().toLowerCase());
-      setOtpMessage('Email verified. You can continue registration.');
-      setFieldErrors((prev) => {
-        const next = { ...prev };
-        delete next.otpCode;
-        return next;
-      });
-    } catch (err) {
-      setFieldErrors((prev) => ({
-        ...prev,
-        otpCode: extractApiErrorMessage(err),
-      }));
-    } finally {
-      setOtpBusy(false);
-    }
-  };
-
   const validateCurrentStep = (): boolean => {
     const errors: Record<string, string> = {};
     setFormError(null);
@@ -257,9 +193,6 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
       if (phoneError) errors.phone = phoneError;
       const dobError = validateDateOfBirth(dateOfBirth);
       if (dobError) errors.dateOfBirth = dobError;
-      if (!emailIsVerified) {
-        errors.otpCode = 'Verify your email with the code sent to your inbox.';
-      }
     }
 
     if (step === 1) {
@@ -321,6 +254,10 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
   const handleBack = () => {
     setFormError(null);
     setFieldErrors({});
+    if (awaitingOtp) {
+      setFormError('Enter the code from your email, or wait for this registration request to expire before starting again.');
+      return;
+    }
     if (step === 0) {
       router.back();
     } else {
@@ -349,7 +286,6 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
         termsAccepted,
         privacyAccepted,
         identityConsentAccepted,
-        emailVerificationToken,
         citizenshipFront,
         citizenshipBack,
       };
@@ -365,27 +301,44 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
           })
         : await authApi.registerUser(commonPayload);
 
-      await applyAuthenticatedSession(
-        res.user,
-        res.accessToken,
-        res.refreshToken
-      );
+      setOtpEmail(res.email);
+      setOtpCode('');
+      setResendSeconds(res.resendAfterSeconds || 60);
+      setOtpExpiresAt(Date.now() + (res.expiresInSeconds || 600) * 1000);
+      setAwaitingOtp(true);
+    } catch (err) {
+      setFormError(extractApiErrorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
-      if (Platform.OS === 'web') {
-        router.replace('/verification-status');
-        return;
-      }
+  const handleVerifyOtp = async () => {
+    if (!/^\d{6}$/.test(otpCode)) {
+      setFormError('Enter the 6-digit code from your email.');
+      return;
+    }
+    setSubmitting(true);
+    setFormError(null);
+    try {
+      const res = await authApi.verifyRegistrationOtp(otpEmail, otpCode);
+      await applyAuthenticatedSession(res.user, res.accessToken, res.refreshToken);
+      router.replace('/verification-status');
+    } catch (err) {
+      setFormError(extractApiErrorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
-      Alert.alert(
-        'Application Submitted',
-        `Reference: ${res.applicationReferenceNumber}\n\nYour identity verification is pending administrator approval.`,
-        [
-          {
-            text: 'View Verification Status',
-            onPress: () => router.replace('/verification-status'),
-          },
-        ]
-      );
+  const handleResendOtp = async () => {
+    setSubmitting(true);
+    setFormError(null);
+    try {
+      const res = await authApi.resendRegistrationOtp(otpEmail);
+      setOtpCode('');
+      setResendSeconds(res.resendAfterSeconds || 60);
+      setOtpExpiresAt(Date.now() + (res.expiresInSeconds || 600) * 1000);
     } catch (err) {
       setFormError(extractApiErrorMessage(err));
     } finally {
@@ -414,7 +367,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
             onBack={handleBack}
           />
 
-          <StepIndicator steps={stepLabels} currentStep={step} />
+          {awaitingOtp ? null : <StepIndicator steps={stepLabels} currentStep={step} />}
 
           {formError ? (
             <View style={styles.errorBanner}>
@@ -424,7 +377,46 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
           ) : null}
 
           <View style={styles.card}>
-            {step === 0 ? (
+            {awaitingOtp ? (
+              <View>
+                <Text style={styles.sectionHeading}>Verify your email</Text>
+                <Text style={styles.otpHelp}>
+                  We sent a 6-digit code to {otpEmail}. Enter it to create your account.
+                  {otpExpiresAt
+                    ? ` The code expires in ${Math.max(0, Math.ceil((otpExpiresAt - otpNow) / 1000))} seconds.`
+                    : ''}
+                </Text>
+                <TextInput
+                  style={styles.otpInput}
+                  value={otpCode}
+                  onChangeText={(value) => setOtpCode(sanitizeOtp(value))}
+                  keyboardType="number-pad"
+                  placeholder="6-digit code"
+                  placeholderTextColor="#94A3B8"
+                  maxLength={6}
+                />
+                <TouchableOpacity
+                  style={[styles.primaryBtn, submitting && styles.btnDisabled]}
+                  onPress={handleVerifyOtp}
+                  disabled={submitting}
+                >
+                  {submitting ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.primaryBtnText}>Verify code and create account</Text>
+                  )}
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.resendBtn}
+                  onPress={handleResendOtp}
+                  disabled={submitting || resendSeconds > 0}
+                >
+                  <Text style={styles.resendText}>
+                    {resendSeconds > 0 ? `Resend code in ${resendSeconds}s` : 'Resend code'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : step === 0 ? (
               <View>
                 <Text style={styles.sectionHeading}>Personal Information</Text>
                 <FormField
@@ -447,158 +439,36 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                   iconName="mail-outline"
                   placeholder="name@example.com"
                   value={email}
-                  onChangeText={(value) => {
-                    const { value: next, error } = filterEmailInput(value);
-                    setEmail(next);
-                    if ((verifiedEmail || otpSent) && next.toLowerCase() !== email.toLowerCase()) {
-                      resetEmailVerification();
-                    }
-                    setFieldError('email', error);
-                  }}
+                  onChangeText={filterField('email', filterEmailInput, setEmail)}
                   keyboardType="email-address"
                   autoCapitalize="none"
                   autoCorrect={false}
                   error={fieldErrors.email}
                 />
-                <View style={styles.otpBox}>
-                  <Text style={styles.otpTitle}>Email verification</Text>
-                  <Text style={styles.otpHelp}>
-                    We will send a 6-digit code to this email. Registration cannot
-                    continue until the code is verified.
-                  </Text>
-                  {emailIsVerified ? (
-                    <Text style={styles.otpSuccess}>Email verified.</Text>
-                  ) : (
-                    <>
-                      <TouchableOpacity
-                        style={[
-                          styles.otpSendBtn,
-                          (otpBusy || resendSeconds > 0) && styles.btnDisabled,
-                        ]}
-                        onPress={handleSendOtp}
-                        disabled={otpBusy || resendSeconds > 0}
-                      >
-                        {otpBusy && !otpSent ? (
-                          <ActivityIndicator color="#FFFFFF" />
-                        ) : (
-                          <Text style={styles.otpSendText}>
-                            {resendSeconds > 0
-                              ? `Resend code in ${resendSeconds}s`
-                              : otpSent
-                                ? 'Resend verification code'
-                                : 'Send verification code'}
-                          </Text>
-                        )}
-                      </TouchableOpacity>
-                      {otpSent ? (
-                        <>
-                          <FormField
-                            label="Verification code"
-                            required
-                            iconName="keypad-outline"
-                            placeholder="6-digit code"
-                            value={otpCode}
-                            onChangeText={(value) => {
-                              const next = sanitizeOtp(value);
-                              setOtpCode(next);
-                              setFieldErrors((prev) => ({
-                                ...prev,
-                                otpCode:
-                                  next.length > 0 && next.length < 6
-                                    ? 'Enter the 6-digit code.'
-                                    : '',
-                              }));
-                            }}
-                            keyboardType="number-pad"
-                            error={fieldErrors.otpCode}
-                          />
-                          <TouchableOpacity
-                            style={[styles.otpVerifyBtn, otpBusy && styles.btnDisabled]}
-                            onPress={handleVerifyOtp}
-                            disabled={otpBusy}
-                          >
-                            {otpBusy ? (
-                              <ActivityIndicator color={BrandColors.primaryNavy} />
-                            ) : (
-                              <Text style={styles.otpVerifyText}>Verify code</Text>
-                            )}
-                          </TouchableOpacity>
-                        </>
-                      ) : fieldErrors.otpCode ? (
-                        <Text style={styles.otpError}>{fieldErrors.otpCode}</Text>
-                      ) : null}
-                    </>
-                  )}
-                  {otpMessage ? <Text style={styles.otpMessage}>{otpMessage}</Text> : null}
-                </View>
                 <FormField
                   label="Phone Number"
                   required
                   iconName="call-outline"
                   placeholder="98XXXXXXXX"
                   value={phone}
-                  onChangeText={(value) => {
-                    const { value: next, error } = filterPhoneInput(value);
-                    setPhone(next);
-                    setFieldError('phone', error);
-                  }}
+                  onChangeText={filterField('phone', filterPhoneInput, setPhone)}
                   keyboardType="number-pad"
                   error={fieldErrors.phone}
                 />
-                {Platform.OS === 'web' ? (
-                  <View style={styles.dateWrap}>
-                    <Text style={styles.dateLabel}>
-                      Date of Birth <Text style={styles.requiredMark}>*</Text>
-                    </Text>
-                    {React.createElement('input', {
-                      type: 'date',
-                      value: dateOfBirth,
-                      max: todayIsoDate(),
-                      min: '1900-01-01',
-                      onChange: (event: { target: { value: string } }) => {
-                        const next = event.target.value;
-                        setDateOfBirth(next);
-                        setFieldErrors((prev) => ({
-                          ...prev,
-                          dateOfBirth: next ? validateDateOfBirth(next) || '' : '',
-                        }));
-                      },
-                      style: {
-                        width: '100%',
-                        borderWidth: 1,
-                        borderStyle: 'solid',
-                        borderColor: fieldErrors.dateOfBirth ? '#DC2626' : '#CBD5E1',
-                        backgroundColor: fieldErrors.dateOfBirth ? '#FEF2F2' : '#F8FAFC',
-                        borderRadius: 12,
-                        padding: 12,
-                        fontSize: 14,
-                        color: '#0B2D48',
-                      },
-                    })}
-                    {fieldErrors.dateOfBirth ? (
-                      <Text style={styles.otpError}>{fieldErrors.dateOfBirth}</Text>
-                    ) : null}
-                  </View>
-                ) : (
-                  <FormField
-                    label="Date of Birth (YYYY-MM-DD)"
-                    required
-                    iconName="calendar-outline"
-                    placeholder="1999-05-14"
-                    value={dateOfBirth}
-                    onChangeText={(value) => {
-                      const { value: next, error } = filterDateOfBirthInput(value);
-                      setDateOfBirth(next);
-                      setFieldError('dateOfBirth', error);
-                    }}
-                    keyboardType="number-pad"
-                    error={fieldErrors.dateOfBirth}
-                  />
-                )}
+                <FormField
+                  label="Date of Birth (YYYY-MM-DD)"
+                  required
+                  iconName="calendar-outline"
+                  placeholder="1999-05-14"
+                  value={dateOfBirth}
+                  onChangeText={filterField('dateOfBirth', filterDateOfBirthInput, setDateOfBirth)}
+                  keyboardType="number-pad"
+                  error={fieldErrors.dateOfBirth}
+                />
               </View>
             ) : null}
 
-            {step === 1 ? (
+            {!awaitingOtp && step === 1 ? (
               <View>
                 <Text style={styles.sectionHeading}>Location Details (Nepal)</Text>
                 <SelectModal
@@ -685,7 +555,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
               </View>
             ) : null}
 
-            {step === 2 ? (
+            {!awaitingOtp && step === 2 ? (
               <View>
                 <Text style={styles.sectionHeading}>
                   Identity & Verification Documents
@@ -738,7 +608,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
               </View>
             ) : null}
 
-            {step === 3 ? (
+            {!awaitingOtp && step === 3 ? (
               <View>
                 <Text style={styles.sectionHeading}>Password & Legal Consent</Text>
                 <PasswordField
@@ -819,6 +689,7 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
               </View>
             ) : null}
 
+            {awaitingOtp ? null : (
             <View style={styles.footerButtons}>
               {step < stepLabels.length - 1 ? (
                 <TouchableOpacity
@@ -842,13 +713,14 @@ export function RegistrationWizard({ applicantType }: RegistrationWizardProps) {
                     <>
                       <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
                       <Text style={styles.primaryBtnText}>
-                        Submit Verification Application
+                        Confirm Registration
                       </Text>
                     </>
                   )}
                 </TouchableOpacity>
               )}
             </View>
+            )}
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -927,6 +799,10 @@ const styles = StyleSheet.create({
     padding: 12,
     marginBottom: 10,
   },
+  consentBoxChecked: {
+    backgroundColor: '#F0F9FF',
+    borderColor: '#7DD3FC',
+  },
   consentBoxError: {
     backgroundColor: '#FEF2F2',
     borderColor: '#DC2626',
@@ -936,10 +812,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#DC2626',
     marginTop: 4,
-  },
-  consentBoxChecked: {
-    backgroundColor: '#F0F9FF',
-    borderColor: '#7DD3FC',
   },
   consentIcon: {
     marginRight: 10,
@@ -1015,78 +887,32 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
   },
-  otpBox: {
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 12,
-    backgroundColor: '#F8FAFC',
-  },
-  otpTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: BrandColors.primaryNavy,
-  },
   otpHelp: {
-    marginTop: 4,
-    marginBottom: 10,
-    fontSize: 12,
-    lineHeight: 17,
-    color: '#64748B',
-  },
-  otpSendBtn: {
-    backgroundColor: BrandColors.sensorTeal,
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: 'center',
-    marginBottom: 10,
-  },
-  otpSendText: {
-    color: '#FFFFFF',
     fontSize: 13,
-    fontWeight: '700',
-  },
-  otpVerifyBtn: {
-    borderWidth: 1,
-    borderColor: BrandColors.primaryNavy,
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: 'center',
-    marginBottom: 4,
-  },
-  otpVerifyText: {
-    color: BrandColors.primaryNavy,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  otpSuccess: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#166534',
-  },
-  otpMessage: {
-    marginTop: 8,
-    fontSize: 12,
-    lineHeight: 17,
-    color: '#334155',
-  },
-  otpError: {
-    marginTop: 4,
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#DC2626',
-  },
-  dateWrap: {
+    lineHeight: 19,
+    color: '#475569',
     marginBottom: 12,
   },
-  dateLabel: {
-    fontSize: 12,
-    fontWeight: '700',
+  otpInput: {
+    minHeight: 48,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    fontSize: 20,
+    letterSpacing: 4,
+    marginBottom: 14,
     color: BrandColors.primaryNavy,
-    marginBottom: 6,
   },
-  requiredMark: {
-    color: BrandColors.alertOrange,
+  resendBtn: {
+    marginTop: 12,
+    alignItems: 'center',
+    minHeight: 44,
+    justifyContent: 'center',
+  },
+  resendText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: BrandColors.sensorTeal,
   },
 });

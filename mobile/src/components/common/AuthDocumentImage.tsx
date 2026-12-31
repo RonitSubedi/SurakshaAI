@@ -7,7 +7,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { tokenStorage } from '@/config/api';
+import { apiClient } from '@/config/api';
 import { BrandColors } from '@/constants/theme';
 
 interface AuthDocumentImageProps {
@@ -17,28 +17,56 @@ interface AuthDocumentImageProps {
   originalFileName: string;
 }
 
+function bytesToDataUrl(bytes: Uint8Array, mimeType: string): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return `data:${mimeType};base64,${btoa(binary)}`;
+}
+
 export function AuthDocumentImage({
   uri,
   label,
   mimeType,
   originalFileName,
 }: AuthDocumentImageProps) {
-  const [token, setToken] = useState<string | null>(null);
+  const [previewUri, setPreviewUri] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let active = true;
-    tokenStorage.getAccessToken().then((t) => {
-      if (active) {
-        setToken(t);
-        setLoading(false);
-      }
-    });
+    setLoading(true);
+    setFailed(false);
+    setPreviewUri(null);
+
+    if (mimeType === 'application/pdf') {
+      setLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    apiClient
+      .get(uri, { responseType: 'arraybuffer' })
+      .then((res) => {
+        if (!active) return;
+        const mime = String(res.headers['content-type'] || mimeType).split(';')[0];
+        setPreviewUri(bytesToDataUrl(new Uint8Array(res.data as ArrayBuffer), mime));
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
     return () => {
       active = false;
     };
-  }, [uri]);
+  }, [uri, mimeType]);
 
   const isPdf = mimeType === 'application/pdf';
 
@@ -63,7 +91,7 @@ export function AuthDocumentImage({
         <View style={styles.loaderBox}>
           <ActivityIndicator color={BrandColors.sensorTeal} />
         </View>
-      ) : !token || failed ? (
+      ) : !previewUri || failed ? (
         <View style={styles.loaderBox}>
           <Ionicons name="lock-closed" size={24} color="#64748B" />
           <Text style={styles.errorText}>
@@ -72,12 +100,7 @@ export function AuthDocumentImage({
         </View>
       ) : (
         <Image
-          source={{
-            uri,
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          }}
+          source={{ uri: previewUri }}
           style={styles.image}
           resizeMode="contain"
           onError={() => setFailed(true)}

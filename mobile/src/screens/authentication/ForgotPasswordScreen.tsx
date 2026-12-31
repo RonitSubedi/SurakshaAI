@@ -38,7 +38,6 @@ export default function ForgotPasswordScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [devCodeHint, setDevCodeHint] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const inputs = useRef<Array<React.ComponentRef<typeof TextInput> | null>>([]);
 
@@ -55,8 +54,7 @@ export default function ForgotPasswordScreen() {
     if (emailError) return;
     setLoading(true);
     try {
-      const res = await authApi.forgotPassword(email.trim().toLowerCase());
-      setDevCodeHint(res.devResetCode || null);
+      await authApi.forgotPassword(email.trim().toLowerCase());
       setDigits(['', '', '', '', '', '']);
       setSecondsLeft(RESEND_SECONDS);
       setStep('code');
@@ -147,12 +145,6 @@ export default function ForgotPasswordScreen() {
           />
 
           {error ? <Text style={styles.error}>{error}</Text> : null}
-          {devCodeHint && step === 'code' ? (
-            <Text style={styles.devHint}>
-              Email is not configured on this server, so the code is shown here for development: {devCodeHint}
-            </Text>
-          ) : null}
-
           {step === 'email' ? (
             <>
               <FormField

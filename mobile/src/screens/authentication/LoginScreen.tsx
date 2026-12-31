@@ -7,6 +7,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -14,14 +15,20 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { FormField, PasswordField } from '@/components/forms/FormField';
-import { extractApiErrorMessage, tokenStorage } from '@/config/api';
+import {
+  extractApiErrorCode,
+  extractApiErrorEmail,
+  extractApiErrorMessage,
+  tokenStorage,
+} from '@/config/api';
 import { BrandColors } from '@/constants/theme';
 import { resolveDashboardRoute, useAuth } from '@/context/AuthContext';
-import { validateLoginIdentifier } from '@/utils/formValidation';
+import { authApi } from '@/services/authentication/authApi';
+import { sanitizeOtp, validateLoginIdentifier } from '@/utils/formValidation';
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { signIn } = useAuth();
+  const { user, isRestoringSession, signIn } = useAuth();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -30,6 +37,9 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+  const [emailCode, setEmailCode] = useState('');
+  const [emailNotice, setEmailNotice] = useState<string | null>(null);
 
   useEffect(() => {
     tokenStorage.getRememberedLogin().then((saved) => {
@@ -39,6 +49,12 @@ export default function LoginScreen() {
       }
     });
   }, []);
+
+  useEffect(() => {
+    if (!isRestoringSession && user) {
+      router.replace(resolveDashboardRoute(user));
+    }
+  }, [isRestoringSession, user, router]);
 
   const handleSignIn = async () => {
     setErrorMessage(null);
@@ -61,6 +77,41 @@ export default function LoginScreen() {
         password,
         rememberMe
       );
+      router.replace(resolveDashboardRoute(authenticatedUser));
+    } catch (err) {
+      if (extractApiErrorCode(err) === 'EMAIL_NOT_VERIFIED') {
+        const accountEmail =
+          extractApiErrorEmail(err) ||
+          (normalizedIdentifier.includes('@') ? normalizedIdentifier : '');
+        setPendingEmail(accountEmail || null);
+        setErrorMessage(extractApiErrorMessage(err));
+        if (accountEmail) {
+          try {
+            const message = await authApi.resendAccountVerification(accountEmail);
+            setEmailNotice(message);
+          } catch (resendErr) {
+            setEmailNotice(extractApiErrorMessage(resendErr));
+          }
+        }
+      } else {
+        setPendingEmail(null);
+        setErrorMessage(extractApiErrorMessage(err));
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyExistingEmail = async () => {
+    if (!pendingEmail || !/^\d{6}$/.test(emailCode)) {
+      setErrorMessage('Enter the 6-digit code from your email.');
+      return;
+    }
+    setLoading(true);
+    setErrorMessage(null);
+    try {
+      await authApi.verifyEmail(pendingEmail, emailCode);
+      const authenticatedUser = await signIn(pendingEmail, password, rememberMe);
       router.replace(resolveDashboardRoute(authenticatedUser));
     } catch (err) {
       setErrorMessage(extractApiErrorMessage(err));
@@ -106,6 +157,32 @@ export default function LoginScreen() {
               <View style={styles.errorBox}>
                 <Ionicons name="alert-circle" size={16} color="#DC2626" />
                 <Text style={styles.errorText}>{errorMessage}</Text>
+              </View>
+            ) : null}
+
+            {pendingEmail ? (
+              <View style={styles.verifyBox}>
+                <Text style={styles.verifyTitle}>Verify email to sign in</Text>
+                <Text style={styles.verifyHelp}>
+                  Enter the 6-digit code sent to {pendingEmail}.
+                </Text>
+                {emailNotice ? <Text style={styles.verifyHelp}>{emailNotice}</Text> : null}
+                <TextInput
+                  style={styles.codeInput}
+                  value={emailCode}
+                  onChangeText={(value) => setEmailCode(sanitizeOtp(value))}
+                  keyboardType="number-pad"
+                  placeholder="6-digit code"
+                  placeholderTextColor="#94A3B8"
+                  maxLength={6}
+                />
+                <TouchableOpacity
+                  style={[styles.submitButton, loading && styles.submitButtonDisabled]}
+                  onPress={handleVerifyExistingEmail}
+                  disabled={loading}
+                >
+                  <Text style={styles.submitButtonText}>Verify email and sign in</Text>
+                </TouchableOpacity>
               </View>
             ) : null}
 
@@ -196,7 +273,6 @@ export default function LoginScreen() {
               />
               <Text style={styles.createAccountText}>Create Account</Text>
             </TouchableOpacity>
-
           </View>
 
           {/* Public Emergency Notice */}
@@ -328,6 +404,38 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '800',
+  },
+  verifyBox: {
+    marginBottom: 16,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    backgroundColor: '#EFF6FF',
+  },
+  verifyTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: BrandColors.primaryNavy,
+    marginBottom: 4,
+  },
+  verifyHelp: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: '#334155',
+    marginBottom: 8,
+  },
+  codeInput: {
+    minHeight: 48,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    marginBottom: 10,
+    fontSize: 18,
+    letterSpacing: 3,
+    backgroundColor: '#FFFFFF',
+    color: BrandColors.primaryNavy,
   },
   dividerRow: {
     flexDirection: 'row',

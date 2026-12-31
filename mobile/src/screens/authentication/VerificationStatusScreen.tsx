@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AuthDocumentImage } from '@/components/common/AuthDocumentImage';
 import { BrandHeader } from '@/components/common/BrandHeader';
@@ -21,6 +21,7 @@ import { extractApiErrorMessage } from '@/config/api';
 import { BrandColors } from '@/constants/theme';
 import { resolveDashboardRoute, useAuth } from '@/context/AuthContext';
 import { authApi } from '@/services/authentication/authApi';
+import { sanitizeOtp } from '@/utils/formValidation';
 import {
   PickedDocumentAsset,
   VerificationApplicationDTO,
@@ -34,13 +35,23 @@ export default function VerificationStatusScreen() {
     useState<VerificationApplicationDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Email verification
+  const { emailCode: delivery } = useLocalSearchParams<{ emailCode?: string }>();
   const [emailCode, setEmailCode] = useState('');
+  const [emailCodeError, setEmailCodeError] = useState(
+    delivery === 'failed'
+      ? 'Your application was submitted, but the code could not be emailed. Tap "Send a new code" to try again.'
+      : ''
+  );
+  const [emailNotice, setEmailNotice] = useState(
+    delivery === 'sent'
+      ? 'Application submitted. We emailed you a code that expires in 10 minutes.'
+      : ''
+  );
+  const [resendingCode, setResendingCode] = useState(false);
   const [verifyingEmail, setVerifyingEmail] = useState(false);
-  const [resendSeconds, setResendSeconds] = useState(0);
-  const [emailNotice, setEmailNotice] = useState<string | null>(null);
-  const [emailCodeError, setEmailCodeError] = useState('');
 
   // Resubmission
   const [showResubmitForm, setShowResubmitForm] = useState(false);
@@ -58,12 +69,13 @@ export default function VerificationStatusScreen() {
     try {
       const data = await authApi.getVerificationStatus();
       setApplication(data.application);
+      setLoadError(null);
       if (data.user.verificationStatus === 'approved' || data.user.role === 'admin') {
         await refreshProfile();
         router.replace(resolveDashboardRoute(data.user));
       }
-    } catch {
-      // Keep current state if transient network error
+    } catch (err) {
+      setLoadError(extractApiErrorMessage(err));
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -90,7 +102,9 @@ export default function VerificationStatusScreen() {
           router.replace(resolveDashboardRoute(data.user));
         }
       })
-      .catch(() => undefined)
+      .catch((err) => {
+        if (active) setLoadError(extractApiErrorMessage(err));
+      })
       .finally(() => {
         if (active) setLoading(false);
       });
@@ -98,12 +112,6 @@ export default function VerificationStatusScreen() {
       active = false;
     };
   }, [user, refreshProfile, router]);
-
-  useEffect(() => {
-    if (resendSeconds <= 0) return;
-    const timer = setTimeout(() => setResendSeconds((value) => value - 1), 1000);
-    return () => clearTimeout(timer);
-  }, [resendSeconds]);
 
   if (!user) return null;
 
@@ -131,14 +139,17 @@ export default function VerificationStatusScreen() {
   };
 
   const handleResendEmailCode = async () => {
-    if (resendSeconds > 0) return;
+    setResendingCode(true);
     setEmailCodeError('');
+    setEmailNotice('');
     try {
       const res = await authApi.resendEmailVerification();
-      setResendSeconds(res.resendAfterSeconds || 60);
+      setEmailCode('');
       setEmailNotice(res.message);
     } catch (err) {
       setEmailCodeError(extractApiErrorMessage(err));
+    } finally {
+      setResendingCode(false);
     }
   };
 
@@ -194,13 +205,15 @@ export default function VerificationStatusScreen() {
         }
         showsVerticalScrollIndicator={false}
       >
+        {loadError ? <Text style={styles.formError}>{loadError}</Text> : null}
+
         <BrandHeader
           title={
             isRejectedOrResubmit
               ? 'Application Action Required'
               : isRescuer
                 ? 'Rescuer Verification Status'
-                : 'Restricted User Dashboard'
+                : 'Identity verification pending'
           }
           subtitle={`Welcome, ${user.fullName}`}
           rightAction={{
@@ -210,6 +223,49 @@ export default function VerificationStatusScreen() {
             destructive: true,
           }}
         />
+
+        {/* Email Verification Box if not yet verified */}
+        {!user.emailVerified ? (
+          <View style={styles.sectionCard}>
+            <Text style={styles.sectionTitle}>Verify Email Address</Text>
+            <Text style={styles.mutedText}>
+              Enter the 6-digit verification code sent to {user.email}. Check your spam folder if you cannot find it.
+            </Text>
+            <View style={styles.emailRow}>
+              <TextInput
+                style={styles.codeInput}
+                placeholder="6-digit code"
+                placeholderTextColor="#94A3B8"
+                value={emailCode}
+                onChangeText={(value) => {
+                  setEmailCode(sanitizeOtp(value));
+                  setEmailCodeError(/\D/.test(value) ? 'The code can contain numbers only.' : '');
+                }}
+                keyboardType="number-pad"
+              />
+              <TouchableOpacity
+                style={styles.verifySmallBtn}
+                onPress={handleVerifyEmail}
+                disabled={verifyingEmail}
+              >
+                {verifyingEmail ? (
+                  <ActivityIndicator color="#FFFFFF" size="small" />
+                ) : (
+                  <Text style={styles.verifySmallText}>Verify</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+            {emailNotice ? <Text style={styles.emailNotice}>{emailNotice}</Text> : null}
+            {emailCodeError ? <Text style={styles.formError}>{emailCodeError}</Text> : null}
+            <TouchableOpacity onPress={handleResendEmailCode} disabled={resendingCode}>
+              <Text style={styles.resendLink}>{resendingCode ? 'Sending code...' : 'Send a new code'}</Text>
+            </TouchableOpacity>
+          </View>
+        ) : emailNotice ? (
+          <View style={styles.sectionCard}>
+            <Text style={styles.emailNotice}>{emailNotice}</Text>
+          </View>
+        ) : null}
 
         {/* Verification Status Summary Card */}
         <View
@@ -322,53 +378,30 @@ export default function VerificationStatusScreen() {
           </View>
         ) : null}
 
-        {/* Email Verification Box if not yet verified */}
-        {!user.emailVerified ? (
-          <View style={styles.sectionCard}>
-            <Text style={styles.sectionTitle}>Verify Email Address</Text>
-            <Text style={styles.mutedText}>
-              Enter the 6-digit code sent to {user.email}. The code is not shown in
-              this app.
+        {/* Public Emergency Access (Never Blocked!) */}
+        <View style={styles.publicBanner}>
+          <View style={styles.publicIcon}>
+            <Ionicons name="medkit" size={22} color="#DC2626" />
+          </View>
+          <View style={styles.publicBody}>
+            <Text style={styles.publicTitle}>Public Emergency Contacts & Info</Text>
+            <Text style={styles.publicSub}>
+              Available immediately even while your account is pending verification.
             </Text>
-            {emailNotice ? <Text style={styles.mutedText}>{emailNotice}</Text> : null}
-            <View style={styles.emailRow}>
-              <TextInput
-                style={styles.codeInput}
-                placeholder="6-digit code"
-                placeholderTextColor="#94A3B8"
-                value={emailCode}
-                onChangeText={(value) => {
-                  setEmailCode(value.replace(/\D/g, '').slice(0, 6));
-                  setEmailCodeError(/\D/.test(value) ? 'The code can contain numbers only.' : '');
-                }}
-                keyboardType="number-pad"
-                maxLength={6}
-              />
-              <TouchableOpacity
-                style={styles.verifySmallBtn}
-                onPress={handleVerifyEmail}
-                disabled={verifyingEmail}
-              >
-                {verifyingEmail ? (
-                  <ActivityIndicator color="#FFFFFF" size="small" />
-                ) : (
-                  <Text style={styles.verifySmallText}>Verify</Text>
-                )}
-              </TouchableOpacity>
+          </View>
+        </View>
+
+        {user.role === 'user' ? (
+          <View style={styles.publicBanner}>
+            <View style={[styles.publicIcon, { backgroundColor: '#FEF3C7' }]}>
+              <Ionicons name="warning" size={22} color="#B45309" />
             </View>
-            {emailCodeError ? (
-              <Text style={styles.emailCodeError}>{emailCodeError}</Text>
-            ) : null}
-            <TouchableOpacity
-              onPress={handleResendEmailCode}
-              disabled={resendSeconds > 0}
-            >
-              <Text style={styles.resendLink}>
-                {resendSeconds > 0
-                  ? `Resend code in ${resendSeconds}s`
-                  : 'Resend verification code'}
+            <View style={styles.publicBody}>
+              <Text style={styles.publicTitle}>Disaster alerts after approval</Text>
+              <Text style={styles.publicSub}>
+                Emergency numbers stay available while identity verification is pending. The Home and Alerts pages open after administrator approval.
               </Text>
-            </TouchableOpacity>
+            </View>
           </View>
         ) : null}
 
@@ -437,6 +470,7 @@ export default function VerificationStatusScreen() {
 }
 
 const styles = StyleSheet.create({
+  formError: { color: '#DC2626', fontSize: 12, fontWeight: '600', marginTop: 8 },
   safeArea: { flex: 1, backgroundColor: '#FFFFFF' },
   scrollContent: { padding: 20, paddingBottom: 40 },
   statusCard: {
@@ -555,7 +589,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   mutedText: { fontSize: 12, color: '#64748B', marginBottom: 10 },
-  emailCodeError: { color: '#DC2626', fontSize: 12, fontWeight: '600', marginTop: 8 },
+  emailNotice: { color: '#0F766E', fontSize: 12, fontWeight: '600', marginTop: 8 },
   emailRow: { flexDirection: 'row', gap: 10 },
   codeInput: {
     flex: 1,

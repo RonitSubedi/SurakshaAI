@@ -54,6 +54,15 @@ export async function authenticate(
       return;
     }
 
+    if (!user.emailVerified) {
+      res.status(403).json({
+        success: false,
+        code: 'EMAIL_NOT_VERIFIED',
+        message: 'Verify your email before signing in.',
+      });
+      return;
+    }
+
     req.authUser = user;
     next();
   } catch {

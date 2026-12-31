@@ -10,22 +10,40 @@ const SECURE_KEYS = {
   REMEMBER_ME: 'surakshaai_remember_me',
 } as const;
 
+function readConfiguredPort(configured: string): string {
+  const portMatch = configured.match(/:(\d+)$/);
+  return portMatch ? portMatch[1] : '5000';
+}
+
+function isPrivateLanHost(host: string): boolean {
+  return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host);
+}
+
 function resolveApiBaseUrl(): string {
   const configured = (process.env.EXPO_PUBLIC_API_URL || '').trim().replace(/\/+$/, '');
+  const port = readConfiguredPort(configured);
+  const isRemoteProductionUrl = configured.startsWith('https://');
+
+  // Expo web runs in the browser on the same computer as the API during local development.
+  // A LAN address is required for physical devices, but the browser should call localhost.
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && !isRemoteProductionUrl) {
+    const pageHost = window.location.hostname;
+    if (pageHost === 'localhost' || pageHost === '127.0.0.1') {
+      return `http://localhost:${port}`;
+    }
+    if (isPrivateLanHost(pageHost)) {
+      return `http://${pageHost}:${port}`;
+    }
+  }
 
   // In Expo Go / dev mode, extract the laptop's active LAN IP from Expo's hostUri
   // so switching between home, college, and office Wi-Fi works without editing .env.
-  if (__DEV__ && Platform.OS !== 'web') {
-    const isRemoteProductionUrl = configured.startsWith('https://');
-    if (!isRemoteProductionUrl) {
-      const hostUri = Constants.expoConfig?.hostUri;
-      const host = hostUri?.split(':')[0];
-      const isIpv4 = Boolean(host && /^\d{1,3}(\.\d{1,3}){3}$/.test(host));
-      if (host && isIpv4 && host !== '127.0.0.1') {
-        const portMatch = configured.match(/:(\d+)$/);
-        const port = portMatch ? portMatch[1] : '5000';
-        return `http://${host}:${port}`;
-      }
+  if (__DEV__ && Platform.OS !== 'web' && !isRemoteProductionUrl) {
+    const hostUri = Constants.expoConfig?.hostUri;
+    const host = hostUri?.split(':')[0];
+    const isIpv4 = Boolean(host && /^\d{1,3}(\.\d{1,3}){3}$/.test(host));
+    if (host && isIpv4 && host !== '127.0.0.1') {
+      return `http://${host}:${port}`;
     }
   }
 
@@ -219,6 +237,22 @@ apiClient.interceptors.response.use(
     return Promise.reject(error);
   }
 );
+
+export function extractApiErrorCode(err: unknown): string | undefined {
+  if (isAxiosError(err)) {
+    const data = err.response?.data as { code?: string } | undefined;
+    return data?.code;
+  }
+  return undefined;
+}
+
+export function extractApiErrorEmail(err: unknown): string | undefined {
+  if (isAxiosError(err)) {
+    const data = err.response?.data as { data?: { email?: string } } | undefined;
+    return data?.data?.email;
+  }
+  return undefined;
+}
 
 export function extractApiErrorMessage(err: unknown): string {
   if (isAxiosError(err)) {

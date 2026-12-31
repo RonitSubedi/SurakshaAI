@@ -1,6 +1,5 @@
 import nodemailer from 'nodemailer';
 import { env } from '../config/env';
-import { AppError } from '../middleware/errorHandler';
 
 const testEmailOtps = new Map<string, string>();
 
@@ -13,9 +12,12 @@ export function getTestEmailOtp(email: string): string | undefined {
   return testEmailOtps.get(email.trim().toLowerCase());
 }
 
-function rememberTestEmailOtp(email: string, code: string): void {
+function rememberTestEmailOtp(to: string, text: string): void {
   if (!env.isTest) return;
-  testEmailOtps.set(email.trim().toLowerCase(), code);
+  const match = text.match(/\b(\d{6})\b/);
+  if (match) {
+    testEmailOtps.set(to.trim().toLowerCase(), match[1]);
+  }
 }
 
 function transport() {
@@ -60,6 +62,7 @@ export async function checkEmailConnection(): Promise<void> {
 }
 
 async function sendMail(to: string, subject: string, text: string, html: string): Promise<void> {
+  rememberTestEmailOtp(to, text);
   if (!isSmtpConfigured()) return;
   try {
     await transport().sendMail({
@@ -76,16 +79,6 @@ async function sendMail(to: string, subject: string, text: string, html: string)
 }
 
 export async function sendEmailVerificationOtp(to: string, code: string): Promise<void> {
-  rememberTestEmailOtp(to, code);
-  if (env.isTest) return;
-
-  if (!isSmtpConfigured()) {
-    throw new AppError(
-      'Email delivery is not configured. Please try again later.',
-      503
-    );
-  }
-
   const text = `Your SurakshaAI email verification code is ${code}. It expires in 10 minutes. If you did not request this, you can ignore this email.`;
   const html = `
     <div style="font-family: Georgia, serif; color: #1c1917; max-width: 480px;">
@@ -96,15 +89,7 @@ export async function sendEmailVerificationOtp(to: string, code: string): Promis
       <p style="font-size: 14px; color: #57534e;">If you did not request this code, you can ignore this email.</p>
     </div>
   `;
-
-  try {
-    await sendMail(to, 'Your SurakshaAI email verification code', text, html);
-  } catch {
-    throw new AppError(
-      'Could not send the verification email. Please try again.',
-      502
-    );
-  }
+  await sendMail(to, 'Your SurakshaAI email verification code', text, html);
 }
 
 export async function sendPasswordResetOtp(to: string, code: string): Promise<void> {

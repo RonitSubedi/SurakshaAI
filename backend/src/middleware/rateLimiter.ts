@@ -16,12 +16,12 @@ export const authRateLimiter = rateLimit({
 
 export const emailOtpRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: isTest ? 1000 : 10,
+  max: isTest ? 1000 : 12,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
     success: false,
-    message: 'Too many verification code requests. Please try again later.',
+    message: 'Too many verification attempts. Please wait and try again.',
   },
 });
 

@@ -23,6 +23,7 @@ const PasswordResetTokenSchema = new Schema<IPasswordResetToken>(
     tokenHash: {
       type: String,
       required: true,
+      unique: true,
       index: true,
     },
     attempts: {

@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
+import mongoose from 'mongoose';
 import { Request, Response, NextFunction } from 'express';
 import { env } from '../config/env';
 import {
@@ -8,8 +9,9 @@ import {
   sendPasswordChangedNotice,
   sendPasswordResetOtp,
 } from '../services/emailService';
-import { EmailVerificationOtp } from '../models/EmailVerificationOtp';
+import { AppError } from '../middleware/errorHandler';
 import { PasswordResetToken } from '../models/PasswordResetToken';
+import { PendingRegistration } from '../models/PendingRegistration';
 import { RefreshToken } from '../models/RefreshToken';
 import { User } from '../models/User';
 import {
@@ -29,7 +31,6 @@ import {
   revokeRefreshTokenFamily,
 } from '../services/tokenService';
 import { serializeUser } from '../services/userSerializer';
-import { AppError } from '../middleware/errorHandler';
 import { formatZodError } from '../middleware/validate';
 import {
   rescuerRegistrationSchema,
@@ -58,223 +59,344 @@ function getRetentionDate(): Date {
 
 const EMAIL_OTP_TTL_MS = 10 * 60 * 1000;
 const EMAIL_OTP_RESEND_MS = 60 * 1000;
-const EMAIL_GRANT_TTL_MS = 30 * 60 * 1000;
-const MAX_EMAIL_OTP_ATTEMPTS = 5;
+const PENDING_REGISTRATION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_OTP_ATTEMPTS = 5;
 
-async function findValidEmailVerificationGrant(
-  email: string,
-  grantToken: string
-) {
-  const record = await EmailVerificationOtp.findOne({
-    email,
-    grantHash: hashToken(grantToken),
-    usedAt: { $exists: false },
-  }).sort({ createdAt: -1 });
-
-  if (
-    !record ||
-    !record.verifiedAt ||
-    !record.grantExpiresAt ||
-    record.grantExpiresAt.getTime() <= Date.now()
-  ) {
-    return null;
+async function deliverCode(send: () => Promise<void>): Promise<void> {
+  if (!env.isTest && !isSmtpConfigured()) {
+    throw new AppError('Email delivery is not configured. Please try again later.', 503);
   }
-
-  return record;
-}
-
-async function markEmailVerificationGrantUsed(
-  record: InstanceType<typeof EmailVerificationOtp>
-): Promise<void> {
-  record.usedAt = new Date();
-  record.grantHash = undefined;
-  record.grantExpiresAt = undefined;
-  await record.save();
-}
-
-async function issueEmailOtp(email: string): Promise<{
-  cooldown: boolean;
-  retryAfterSeconds: number;
-}> {
-  const recent = await EmailVerificationOtp.findOne({
-    email,
-    usedAt: { $exists: false },
-  }).sort({ createdAt: -1 });
-
-  if (recent && Date.now() - recent.lastSentAt.getTime() < EMAIL_OTP_RESEND_MS) {
-    const retryAfterSeconds = Math.ceil(
-      (EMAIL_OTP_RESEND_MS - (Date.now() - recent.lastSentAt.getTime())) / 1000
-    );
-    return { cooldown: true, retryAfterSeconds };
-  }
-
-  const code = generateNumericCode(6);
-  await EmailVerificationOtp.deleteMany({ email, usedAt: { $exists: false } });
-  const record = await EmailVerificationOtp.create({
-    email,
-    tokenHash: hashToken(code),
-    attempts: 0,
-    expiresAt: new Date(Date.now() + EMAIL_OTP_TTL_MS),
-    lastSentAt: new Date(),
-  });
-
   try {
-    await sendEmailVerificationOtp(email, code);
+    await send();
   } catch (err) {
-    await EmailVerificationOtp.deleteOne({ _id: record._id });
-    throw err;
+    if (err instanceof AppError) throw err;
+    throw new AppError('Could not send the email. Please try again later.', 502);
   }
-
-  return { cooldown: false, retryAfterSeconds: Math.ceil(EMAIL_OTP_RESEND_MS / 1000) };
 }
 
 type UploadedFileMap = Record<string, Express.Multer.File[]>;
+
+function isDuplicateKey(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { code?: number }).code === 11000);
+}
+
+async function cleanupPendingFiles(documents: IDocumentMetadata[]): Promise<void> {
+  await cleanupStoredFiles(documents.map((doc) => doc.storageKey));
+}
+
+export async function cleanupExpiredPendingRegistrations(): Promise<void> {
+  const expired = await PendingRegistration.find({
+    status: 'pending',
+    expiresAt: { $lte: new Date() },
+  });
+  for (const pending of expired) {
+    await cleanupPendingFiles(pending.documents);
+    pending.status = 'expired';
+    await pending.save();
+  }
+}
+
+async function storeRegistrationDocuments(
+  storageOwner: string,
+  files: UploadedFileMap,
+  role: 'user' | 'rescuer'
+): Promise<IDocumentMetadata[]> {
+  const frontFile = files.citizenshipFront?.[0];
+  const backFile = files.citizenshipBack?.[0];
+  if (!frontFile || !backFile) {
+    throw new AppError(
+      'Both Nepalese citizenship front-side and back-side photographs are required.',
+      400
+    );
+  }
+
+  const stored: IDocumentMetadata[] = [];
+  const storedFront = await storePrivateDocument(storageOwner, frontFile);
+  stored.push({ documentType: 'citizenship_front', ...storedFront } as IDocumentMetadata);
+  const storedBack = await storePrivateDocument(storageOwner, backFile);
+  stored.push({ documentType: 'citizenship_back', ...storedBack } as IDocumentMetadata);
+
+  if (role === 'rescuer') {
+    const idCardFile = files.employeeIdCard?.[0];
+    const certFile = files.professionalCertificate?.[0];
+    if (!idCardFile || !certFile) {
+      await cleanupPendingFiles(stored);
+      throw new AppError(
+        'All four verification documents are required: citizenship front, citizenship back, official employee ID card, and professional certificate/authorization letter.',
+        400
+      );
+    }
+    const storedIdCard = await storePrivateDocument(storageOwner, idCardFile);
+    stored.push({ documentType: 'employee_id_card', ...storedIdCard } as IDocumentMetadata);
+    const storedCert = await storePrivateDocument(storageOwner, certFile, { allowPdf: true });
+    stored.push({
+      documentType: 'professional_certificate',
+      ...storedCert,
+    } as IDocumentMetadata);
+  }
+
+  return stored;
+}
+
+async function startPendingRegistration(
+  req: Request,
+  res: Response,
+  role: 'user' | 'rescuer'
+): Promise<void> {
+  await cleanupExpiredPendingRegistrations();
+
+  const parsed =
+    role === 'user'
+      ? userRegistrationSchema.safeParse(req.body)
+      : rescuerRegistrationSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0]?.message || 'Invalid registration data.',
+      errors: formatZodError(parsed.error),
+    });
+    return;
+  }
+
+  const email = parsed.data.email.trim().toLowerCase();
+  const existingUser = await User.findOne({ email });
+  if (existingUser) {
+    res.status(409).json({
+      success: false,
+      message: 'An account with this email address already exists.',
+    });
+    return;
+  }
+
+  const activePending = await PendingRegistration.findOne({ email, status: 'pending' });
+  if (activePending && activePending.expiresAt.getTime() > Date.now()) {
+    res.status(409).json({
+      success: false,
+      message:
+        'A registration request for this email is already waiting for verification. Enter the code from your email or wait for it to expire.',
+    });
+    return;
+  }
+  if (activePending) {
+    await cleanupPendingFiles(activePending.documents);
+    activePending.status = 'expired';
+    await activePending.save();
+  }
+
+  const pendingId = new mongoose.Types.ObjectId();
+  const documents = await storeRegistrationDocuments(
+    pendingId.toString(),
+    (req.files || {}) as UploadedFileMap,
+    role
+  );
+  const otp = generateNumericCode(6);
+  const passwordHash = await bcrypt.hash(parsed.data.password, env.bcryptRounds);
+  const rescuerData = parsed.data as typeof parsed.data & {
+    organizationName?: string;
+    organizationType?: string;
+    designation?: string;
+    employeeId?: string;
+  };
+
+  try {
+    await PendingRegistration.create({
+      _id: pendingId,
+      email,
+      role,
+      passwordHash,
+      fullName: parsed.data.fullName,
+      phone: parsed.data.phone,
+      phoneNormalized: normalizePhone(parsed.data.phone),
+      dateOfBirth: parsed.data.dateOfBirth,
+      province: parsed.data.province,
+      district: parsed.data.district,
+      municipality: parsed.data.municipality,
+      organizationName: rescuerData.organizationName,
+      organizationType: rescuerData.organizationType,
+      designation: rescuerData.designation,
+      employeeId: rescuerData.employeeId,
+      termsAccepted: true,
+      privacyAccepted: true,
+      identityConsentAccepted: true,
+      documents,
+      otpHash: hashToken(otp),
+      otpExpiresAt: new Date(Date.now() + EMAIL_OTP_TTL_MS),
+      otpAttempts: 0,
+      resendCount: 0,
+      lastSentAt: new Date(),
+      status: 'pending',
+      expiresAt: new Date(Date.now() + PENDING_REGISTRATION_TTL_MS),
+    });
+  } catch (err) {
+    await cleanupPendingFiles(documents);
+    if (isDuplicateKey(err)) {
+      res.status(409).json({
+        success: false,
+        message:
+          'A registration request for this email is already waiting for verification. Enter the code from your email or wait for it to expire.',
+      });
+      return;
+    }
+    throw err;
+  }
+
+  try {
+    await deliverCode(() => sendEmailVerificationOtp(email, otp));
+  } catch (err) {
+    await PendingRegistration.deleteOne({ _id: pendingId });
+    await cleanupPendingFiles(documents);
+    throw err;
+  }
+
+  await recordAuditLog({
+    actorRole: 'guest',
+    actorEmail: email,
+    action: role === 'rescuer' ? 'RESCUER_REGISTRATION_STARTED' : 'USER_REGISTRATION_STARTED',
+    details: { role },
+    req,
+  });
+
+  res.status(202).json({
+    success: true,
+    message: 'Check your email for the 6-digit verification code. The code expires in 10 minutes.',
+    data: {
+      email,
+      expiresInSeconds: EMAIL_OTP_TTL_MS / 1000,
+      resendAfterSeconds: EMAIL_OTP_RESEND_MS / 1000,
+    },
+  });
+}
+
+async function createAccountFromPending(
+  pending: InstanceType<typeof PendingRegistration>,
+  req: Request
+) {
+  const referenceNumber = buildReferenceNumber(pending.role);
+  const user = new User({
+    fullName: pending.fullName,
+    email: pending.email,
+    phone: pending.phone,
+    phoneNormalized: pending.phoneNormalized,
+    passwordHash: pending.passwordHash,
+    role: pending.role,
+    accountStatus: 'active',
+    verificationStatus: 'pending',
+    emailVerified: true,
+    dateOfBirth: pending.dateOfBirth,
+    address: {
+      province: pending.province,
+      district: pending.district,
+      municipality: pending.municipality,
+    },
+    rescuerProfile:
+      pending.role === 'rescuer'
+        ? {
+            organizationName: pending.organizationName,
+            organizationType: pending.organizationType,
+            designation: pending.designation,
+            employeeId: pending.employeeId,
+          }
+        : undefined,
+    applicationReferenceNumber: referenceNumber,
+    termsAccepted: true,
+    privacyAccepted: true,
+    identityConsentAccepted: true,
+    consentAcceptedAt: new Date(),
+  });
+
+  const createRecords = async (session?: mongoose.ClientSession) => {
+    await user.save(session ? { session } : undefined);
+    const application = await VerificationApplication.create(
+      [
+        {
+          userId: user._id,
+          applicationReferenceNumber: referenceNumber,
+          applicantRole: pending.role,
+          status: 'pending',
+          personalSnapshot: {
+            fullName: pending.fullName,
+            email: pending.email,
+            phone: pending.phone,
+            dateOfBirth: pending.dateOfBirth,
+            province: pending.province,
+            district: pending.district,
+            municipality: pending.municipality,
+          },
+          rescuerSnapshot:
+            pending.role === 'rescuer'
+              ? {
+                  organizationName: pending.organizationName,
+                  organizationType: pending.organizationType,
+                  designation: pending.designation,
+                  employeeId: pending.employeeId,
+                }
+              : undefined,
+          documents: pending.documents,
+          submissionCount: 1,
+          submittedAt: new Date(),
+          retentionPolicy: {
+            retainUntil: getRetentionDate(),
+            purpose:
+              pending.role === 'rescuer'
+                ? 'Rescuer credential & identity verification for SurakshaAI'
+                : 'Citizen identity verification for SurakshaAI disaster network',
+          },
+        },
+      ],
+      session ? { session } : undefined
+    );
+    pending.status = 'completed';
+    pending.completedAt = new Date();
+    pending.otpHash = hashToken(crypto.randomBytes(16).toString('hex'));
+    await pending.save(session ? { session } : undefined);
+    return application[0];
+  };
+
+  let application;
+  const session = await mongoose.startSession();
+  try {
+    session.startTransaction();
+    application = await createRecords(session);
+    await session.commitTransaction();
+  } catch (err) {
+    await session.abortTransaction().catch(() => undefined);
+    const message = err instanceof Error ? err.message : String(err);
+    if (/Transaction numbers are only allowed|replica set|IllegalOperation/i.test(message)) {
+      application = await createRecords();
+    } else {
+      throw err;
+    }
+  } finally {
+    await session.endSession();
+  }
+
+  const tokens = await issueTokenPair(user, {
+    deviceInfo: req.get('user-agent'),
+    ipAddress: req.ip,
+  });
+
+  await recordAuditLog({
+    actorId: user._id,
+    actorRole: pending.role,
+    actorEmail: user.email,
+    action: pending.role === 'rescuer' ? 'RESCUER_REGISTERED' : 'USER_REGISTERED',
+    targetUserId: user._id,
+    targetApplicationId: application._id,
+    details: { applicationReferenceNumber: referenceNumber },
+    req,
+  });
+
+  return { user, application, tokens, referenceNumber };
+}
 
 export async function registerUser(
   req: Request,
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  const uploadedKeys: string[] = [];
-
   try {
-    const parsed = userRegistrationSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        success: false,
-        message: parsed.error.issues[0]?.message || 'Invalid registration data.',
-        errors: formatZodError(parsed.error),
-      });
-      return;
-    }
-
-    const files = (req.files || {}) as UploadedFileMap;
-    const frontFile = files.citizenshipFront?.[0];
-    const backFile = files.citizenshipBack?.[0];
-
-    if (!frontFile || !backFile) {
-      res.status(400).json({
-        success: false,
-        message:
-          'Both Nepalese citizenship front-side and back-side photographs are required.',
-      });
-      return;
-    }
-
-    const existing = await User.findOne({ email: parsed.data.email });
-    if (existing) {
-      res.status(409).json({
-        success: false,
-        message: 'An account with this email address already exists.',
-      });
-      return;
-    }
-
-    const emailGrant = await findValidEmailVerificationGrant(
-      parsed.data.email,
-      parsed.data.emailVerificationToken
-    );
-    if (!emailGrant) {
-      res.status(400).json({
-        success: false,
-        message: 'Verify your email before completing registration.',
-      });
-      return;
-    }
-
-    const passwordHash = await bcrypt.hash(parsed.data.password, env.bcryptRounds);
-    const referenceNumber = buildReferenceNumber('user');
-
-    // Explicitly enforce user + pending status regardless of body fields
-    const user = new User({
-      fullName: parsed.data.fullName,
-      email: parsed.data.email,
-      phone: parsed.data.phone,
-      phoneNormalized: normalizePhone(parsed.data.phone),
-      passwordHash,
-      role: 'user',
-      accountStatus: 'active',
-      verificationStatus: 'pending',
-      emailVerified: true,
-      dateOfBirth: parsed.data.dateOfBirth,
-      address: {
-        province: parsed.data.province,
-        district: parsed.data.district,
-        municipality: parsed.data.municipality,
-      },
-      applicationReferenceNumber: referenceNumber,
-      termsAccepted: true,
-      privacyAccepted: true,
-      identityConsentAccepted: true,
-      consentAcceptedAt: new Date(),
-    });
-
-    const userIdStr = user._id.toString();
-    const storedFront = await storePrivateDocument(userIdStr, frontFile);
-    uploadedKeys.push(storedFront.storageKey);
-
-    const storedBack = await storePrivateDocument(userIdStr, backFile);
-    uploadedKeys.push(storedBack.storageKey);
-
-    await user.save();
-
-    const application = await VerificationApplication.create({
-      userId: user._id,
-      applicationReferenceNumber: referenceNumber,
-      applicantRole: 'user',
-      status: 'pending',
-      personalSnapshot: {
-        fullName: parsed.data.fullName,
-        email: parsed.data.email,
-        phone: parsed.data.phone,
-        dateOfBirth: parsed.data.dateOfBirth,
-        province: parsed.data.province,
-        district: parsed.data.district,
-        municipality: parsed.data.municipality,
-      },
-      documents: [
-        { documentType: 'citizenship_front', ...storedFront },
-        { documentType: 'citizenship_back', ...storedBack },
-      ] as IDocumentMetadata[],
-      submissionCount: 1,
-      submittedAt: new Date(),
-      retentionPolicy: {
-        retainUntil: getRetentionDate(),
-        purpose: 'Citizen identity verification for SurakshaAI disaster network',
-      },
-    });
-
-    await markEmailVerificationGrantUsed(emailGrant);
-
-    const tokens = await issueTokenPair(user, {
-      deviceInfo: req.get('user-agent'),
-      ipAddress: req.ip,
-    });
-
-    await recordAuditLog({
-      actorId: user._id,
-      actorRole: 'user',
-      actorEmail: user.email,
-      action: 'USER_REGISTERED',
-      targetUserId: user._id,
-      targetApplicationId: application._id,
-      details: { applicationReferenceNumber: referenceNumber },
-      req,
-    });
-
-    res.status(201).json({
-      success: true,
-      message:
-        'Registration submitted successfully. Your identity verification is pending administrator review.',
-      data: {
-        user: serializeUser(user),
-        applicationReferenceNumber: referenceNumber,
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
-      },
-    });
+    await startPendingRegistration(req, res, 'user');
   } catch (err) {
-    await cleanupStoredFiles(uploadedKeys);
     next(err);
   }
 }
@@ -284,36 +406,61 @@ export async function registerRescuer(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  const uploadedKeys: string[] = [];
-
   try {
-    const parsed = rescuerRegistrationSchema.safeParse(req.body);
-    if (!parsed.success) {
+    await startPendingRegistration(req, res, 'rescuer');
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function verifyRegistrationOtp(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const { email, code } = req.body as { email: string; code: string };
+    const pending = await PendingRegistration.findOne({
+      email: email.trim().toLowerCase(),
+      status: 'pending',
+    }).select('+passwordHash +otpHash');
+
+    if (!pending || pending.expiresAt.getTime() <= Date.now()) {
+      if (pending) {
+        await cleanupPendingFiles(pending.documents);
+        pending.status = 'expired';
+        await pending.save();
+      }
       res.status(400).json({
         success: false,
-        message: parsed.error.issues[0]?.message || 'Invalid rescuer registration data.',
-        errors: formatZodError(parsed.error),
+        message: 'That code is incorrect or has expired. Start registration again if needed.',
       });
       return;
     }
 
-    const files = (req.files || {}) as UploadedFileMap;
-    const frontFile = files.citizenshipFront?.[0];
-    const backFile = files.citizenshipBack?.[0];
-    const idCardFile = files.employeeIdCard?.[0];
-    const certFile = files.professionalCertificate?.[0];
+    if (pending.otpExpiresAt.getTime() <= Date.now() || pending.otpAttempts >= MAX_OTP_ATTEMPTS) {
+      res.status(400).json({
+        success: false,
+        message: 'That code is incorrect or has expired. Request a new code.',
+      });
+      return;
+    }
 
-    if (!frontFile || !backFile || !idCardFile || !certFile) {
+    if (pending.otpHash !== hashToken(code)) {
+      pending.otpAttempts += 1;
+      await pending.save();
       res.status(400).json({
         success: false,
         message:
-          'All four verification documents are required: citizenship front, citizenship back, official employee ID card, and professional certificate/authorization letter.',
+          pending.otpAttempts >= MAX_OTP_ATTEMPTS
+            ? 'Too many incorrect attempts. Request a new code.'
+            : 'That code is incorrect or has expired.',
       });
       return;
     }
 
-    const existing = await User.findOne({ email: parsed.data.email });
-    if (existing) {
+    const existingUser = await User.findOne({ email: pending.email });
+    if (existingUser) {
       res.status(409).json({
         success: false,
         message: 'An account with this email address already exists.',
@@ -321,136 +468,89 @@ export async function registerRescuer(
       return;
     }
 
-    const emailGrant = await findValidEmailVerificationGrant(
-      parsed.data.email,
-      parsed.data.emailVerificationToken
+    const created = await createAccountFromPending(pending, req);
+    res.status(201).json({
+      success: true,
+      message:
+        'Email verified. Your account was created and identity verification is pending administrator review.',
+      data: {
+        user: serializeUser(created.user),
+        applicationReferenceNumber: created.referenceNumber,
+        accessToken: created.tokens.accessToken,
+        refreshToken: created.tokens.refreshToken,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function resendRegistrationOtp(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const email = String(req.body.email || '')
+      .trim()
+      .toLowerCase();
+    const pending = await PendingRegistration.findOne({ email, status: 'pending' }).select(
+      '+otpHash'
     );
-    if (!emailGrant) {
+
+    if (!pending || pending.expiresAt.getTime() <= Date.now()) {
       res.status(400).json({
         success: false,
-        message: 'Verify your email before completing registration.',
+        message: 'No active registration request was found for that email.',
       });
       return;
     }
 
-    const passwordHash = await bcrypt.hash(parsed.data.password, env.bcryptRounds);
-    const referenceNumber = buildReferenceNumber('rescuer');
+    const waitMs = pending.lastSentAt.getTime() + EMAIL_OTP_RESEND_MS - Date.now();
+    if (waitMs > 0) {
+      res.status(429).json({
+        success: false,
+        message: `Please wait ${Math.ceil(waitMs / 1000)} seconds before requesting another code.`,
+      });
+      return;
+    }
 
-    // Explicitly enforce rescuer + pending status regardless of body fields
-    const user = new User({
-      fullName: parsed.data.fullName,
-      email: parsed.data.email,
-      phone: parsed.data.phone,
-      phoneNormalized: normalizePhone(parsed.data.phone),
-      passwordHash,
-      role: 'rescuer',
-      accountStatus: 'active',
-      verificationStatus: 'pending',
-      emailVerified: true,
-      dateOfBirth: parsed.data.dateOfBirth,
-      address: {
-        province: parsed.data.province,
-        district: parsed.data.district,
-        municipality: parsed.data.municipality,
-      },
-      rescuerProfile: {
-        organizationName: parsed.data.organizationName,
-        organizationType: parsed.data.organizationType,
-        designation: parsed.data.designation,
-        employeeId: parsed.data.employeeId,
-      },
-      applicationReferenceNumber: referenceNumber,
-      termsAccepted: true,
-      privacyAccepted: true,
-      identityConsentAccepted: true,
-      consentAcceptedAt: new Date(),
-    });
+    const otp = generateNumericCode(6);
+    const previous = {
+      otpHash: pending.otpHash,
+      otpExpiresAt: pending.otpExpiresAt,
+      otpAttempts: pending.otpAttempts,
+      resendCount: pending.resendCount,
+      lastSentAt: pending.lastSentAt,
+    };
+    pending.otpHash = hashToken(otp);
+    pending.otpExpiresAt = new Date(Date.now() + EMAIL_OTP_TTL_MS);
+    pending.otpAttempts = 0;
+    pending.resendCount += 1;
+    pending.lastSentAt = new Date();
+    await pending.save();
+    try {
+      await deliverCode(() => sendEmailVerificationOtp(email, otp));
+    } catch (err) {
+      pending.otpHash = previous.otpHash;
+      pending.otpExpiresAt = previous.otpExpiresAt;
+      pending.otpAttempts = previous.otpAttempts;
+      pending.resendCount = previous.resendCount;
+      pending.lastSentAt = previous.lastSentAt;
+      await pending.save();
+      throw err;
+    }
 
-    const userIdStr = user._id.toString();
-    const storedFront = await storePrivateDocument(userIdStr, frontFile);
-    uploadedKeys.push(storedFront.storageKey);
-
-    const storedBack = await storePrivateDocument(userIdStr, backFile);
-    uploadedKeys.push(storedBack.storageKey);
-
-    const storedIdCard = await storePrivateDocument(userIdStr, idCardFile);
-    uploadedKeys.push(storedIdCard.storageKey);
-
-    const storedCert = await storePrivateDocument(userIdStr, certFile, {
-      allowPdf: true,
-    });
-    uploadedKeys.push(storedCert.storageKey);
-
-    await user.save();
-
-    const application = await VerificationApplication.create({
-      userId: user._id,
-      applicationReferenceNumber: referenceNumber,
-      applicantRole: 'rescuer',
-      status: 'pending',
-      personalSnapshot: {
-        fullName: parsed.data.fullName,
-        email: parsed.data.email,
-        phone: parsed.data.phone,
-        dateOfBirth: parsed.data.dateOfBirth,
-        province: parsed.data.province,
-        district: parsed.data.district,
-        municipality: parsed.data.municipality,
-      },
-      rescuerSnapshot: {
-        organizationName: parsed.data.organizationName,
-        organizationType: parsed.data.organizationType,
-        designation: parsed.data.designation,
-        employeeId: parsed.data.employeeId,
-      },
-      documents: [
-        { documentType: 'citizenship_front', ...storedFront },
-        { documentType: 'citizenship_back', ...storedBack },
-        { documentType: 'employee_id_card', ...storedIdCard },
-        { documentType: 'professional_certificate', ...storedCert },
-      ] as IDocumentMetadata[],
-      submissionCount: 1,
-      submittedAt: new Date(),
-      retentionPolicy: {
-        retainUntil: getRetentionDate(),
-        purpose: 'Rescuer credential & identity verification for SurakshaAI',
-      },
-    });
-
-    await markEmailVerificationGrantUsed(emailGrant);
-
-    const tokens = await issueTokenPair(user, {
-      deviceInfo: req.get('user-agent'),
-      ipAddress: req.ip,
-    });
-
-    await recordAuditLog({
-      actorId: user._id,
-      actorRole: 'rescuer',
-      actorEmail: user.email,
-      action: 'RESCUER_REGISTERED',
-      targetUserId: user._id,
-      targetApplicationId: application._id,
-      details: {
-        applicationReferenceNumber: referenceNumber,
-        organizationName: parsed.data.organizationName,
-      },
-      req,
-    });
-
-    res.status(201).json({
+    res.status(200).json({
       success: true,
-      message:
-        'Rescuer application submitted successfully. Rescuer privileges remain locked until administrator approval.',
+      message: 'A new code was sent to your email. It expires in 10 minutes.',
       data: {
-        user: serializeUser(user),
-        applicationReferenceNumber: referenceNumber,
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
+        email,
+        expiresInSeconds: EMAIL_OTP_TTL_MS / 1000,
+        resendAfterSeconds: EMAIL_OTP_RESEND_MS / 1000,
       },
     });
   } catch (err) {
-    await cleanupStoredFiles(uploadedKeys);
     next(err);
   }
 }
@@ -527,6 +627,16 @@ export async function login(
         code: 'ACCOUNT_SUSPENDED',
         message:
           'Your account has been suspended. Please contact the system administrator.',
+      });
+      return;
+    }
+
+    if (!user.emailVerified) {
+      res.status(403).json({
+        success: false,
+        code: 'EMAIL_NOT_VERIFIED',
+        message: 'Verify your email before signing in.',
+        data: { email: user.email },
       });
       return;
     }
@@ -609,11 +719,14 @@ export async function refreshSession(
     }
 
     const user = await User.findById(existingToken.userId);
-    if (!user || user.accountStatus === 'suspended') {
+    if (!user || user.accountStatus === 'suspended' || !user.emailVerified) {
       await revokeRefreshTokenFamily(existingToken.familyId);
       res.status(403).json({
         success: false,
-        message: 'Account unavailable or suspended.',
+        code: user && !user.emailVerified ? 'EMAIL_NOT_VERIFIED' : undefined,
+        message: user && !user.emailVerified
+          ? 'Verify your email before signing in.'
+          : 'Account unavailable or suspended.',
       });
       return;
     }
@@ -696,7 +809,6 @@ export async function getCurrentUser(
 const OTP_TTL_MS = 5 * 60 * 1000;
 const RESET_GRANT_TTL_MS = 10 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 45 * 1000;
-const MAX_OTP_ATTEMPTS = 5;
 
 export async function forgotPassword(
   req: Request,
@@ -706,7 +818,6 @@ export async function forgotPassword(
   try {
     const { email } = req.body as { email: string };
     const user = await User.findOne({ email });
-    let devResetCode: string | undefined;
 
     if (user && user.accountStatus === 'active') {
       const recent = await PasswordResetToken.findOne({
@@ -727,20 +838,11 @@ export async function forgotPassword(
           expiresAt: new Date(Date.now() + OTP_TTL_MS),
         });
 
-        // Reset codes go out by email only. Automated tests read them from the response.
-        if (env.isTest && !isSmtpConfigured()) {
-          devResetCode = code;
-        } else {
-          try {
-            if (!isSmtpConfigured()) {
-              throw new AppError('Email delivery is not configured. Please try again later.', 503);
-            }
-            await sendPasswordResetOtp(user.email, code);
-          } catch (mailError) {
-            await PasswordResetToken.deleteMany({ userId: user._id, usedAt: { $exists: false } });
-            if (mailError instanceof AppError) throw mailError;
-            throw new AppError('Could not send the reset email. Please try again later.', 502);
-          }
+        try {
+          await deliverCode(() => sendPasswordResetOtp(user.email, code));
+        } catch (mailError) {
+          await PasswordResetToken.deleteMany({ userId: user._id, usedAt: { $exists: false } });
+          throw mailError;
         }
 
         await recordAuditLog({
@@ -758,7 +860,6 @@ export async function forgotPassword(
       success: true,
       message:
         'If an account exists for that email, a verification code has been sent. The code expires in 5 minutes.',
-      ...(devResetCode ? { data: { devResetCode } } : {}),
     });
   } catch (err) {
     next(err);
@@ -886,104 +987,6 @@ export async function resetPassword(
   }
 }
 
-export async function sendEmailOtp(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    const { email } = req.body as { email: string };
-    const existing = await User.findOne({ email });
-    if (existing) {
-      res.status(409).json({
-        success: false,
-        message: 'An account with this email address already exists.',
-      });
-      return;
-    }
-
-    const result = await issueEmailOtp(email);
-    if (result.cooldown) {
-      res.status(429).json({
-        success: false,
-        message: `Please wait ${result.retryAfterSeconds} seconds before requesting another code.`,
-        data: { retryAfterSeconds: result.retryAfterSeconds },
-      });
-      return;
-    }
-
-    res.status(200).json({
-      success: true,
-      message: 'A verification code has been sent to your email. It expires in 10 minutes.',
-      data: {
-        expiresInSeconds: Math.ceil(EMAIL_OTP_TTL_MS / 1000),
-        resendAfterSeconds: result.retryAfterSeconds,
-      },
-    });
-  } catch (err) {
-    next(err);
-  }
-}
-
-export async function verifyEmailOtp(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    const { email, code } = req.body as { email: string; code: string };
-    const invalid = (message = 'That code is incorrect or has expired.') => {
-      res.status(400).json({
-        success: false,
-        message,
-      });
-    };
-
-    const record = await EmailVerificationOtp.findOne({
-      email,
-      usedAt: { $exists: false },
-    }).sort({ createdAt: -1 });
-
-    if (!record || record.expiresAt.getTime() <= Date.now() || record.attempts >= MAX_EMAIL_OTP_ATTEMPTS) {
-      if (record && record.usedAt == null) {
-        record.usedAt = new Date();
-        await record.save();
-      }
-      invalid();
-      return;
-    }
-
-    if (record.tokenHash !== hashToken(code)) {
-      record.attempts += 1;
-      if (record.attempts >= MAX_EMAIL_OTP_ATTEMPTS) {
-        record.usedAt = new Date();
-      }
-      await record.save();
-      invalid(
-        record.attempts >= MAX_EMAIL_OTP_ATTEMPTS
-          ? 'Too many incorrect attempts. Request a new code.'
-          : 'That code is incorrect or has expired.'
-      );
-      return;
-    }
-
-    const grantToken = crypto.randomBytes(32).toString('hex');
-    record.verifiedAt = new Date();
-    record.grantHash = hashToken(grantToken);
-    record.grantExpiresAt = new Date(Date.now() + EMAIL_GRANT_TTL_MS);
-    record.tokenHash = hashToken(crypto.randomBytes(16).toString('hex'));
-    await record.save();
-
-    res.status(200).json({
-      success: true,
-      message: 'Email verified. You can complete registration.',
-      data: { emailVerificationToken: grantToken },
-    });
-  } catch (err) {
-    next(err);
-  }
-}
-
 export async function verifyEmail(
   req: Request,
   res: Response,
@@ -991,7 +994,9 @@ export async function verifyEmail(
 ): Promise<void> {
   try {
     const { email, code } = req.body as { email: string; code: string };
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email }).select(
+      '+emailVerificationTokenHash +emailVerificationExpiresAt +emailVerificationAttempts'
+    );
 
     if (!user) {
       res.status(400).json({
@@ -1010,49 +1015,42 @@ export async function verifyEmail(
       return;
     }
 
-    const record = await EmailVerificationOtp.findOne({
-      email,
-      usedAt: { $exists: false },
-    }).sort({ createdAt: -1 });
-
     if (
-      !record ||
-      record.expiresAt.getTime() <= Date.now() ||
-      record.attempts >= MAX_EMAIL_OTP_ATTEMPTS
+      !user.emailVerificationTokenHash ||
+      !user.emailVerificationExpiresAt ||
+      user.emailVerificationExpiresAt.getTime() <= Date.now()
     ) {
-      if (record && record.usedAt == null) {
-        record.usedAt = new Date();
-        await record.save();
-      }
       res.status(400).json({
         success: false,
-        message: 'Verification code is invalid or expired.',
+        message: 'Verification code is invalid or expired. Request a new code.',
       });
       return;
     }
 
-    if (record.tokenHash !== hashToken(code)) {
-      record.attempts += 1;
-      if (record.attempts >= MAX_EMAIL_OTP_ATTEMPTS) {
-        record.usedAt = new Date();
+    if (user.emailVerificationTokenHash !== hashToken(code)) {
+      const attempts = (user.emailVerificationAttempts || 0) + 1;
+      const locked = attempts >= MAX_OTP_ATTEMPTS;
+      if (locked) {
+        user.emailVerificationTokenHash = undefined;
+        user.emailVerificationExpiresAt = undefined;
+        user.emailVerificationAttempts = undefined;
+      } else {
+        user.emailVerificationAttempts = attempts;
       }
-      await record.save();
+      await user.save();
       res.status(400).json({
         success: false,
-        message:
-          record.attempts >= MAX_EMAIL_OTP_ATTEMPTS
-            ? 'Too many incorrect attempts. Request a new code.'
-            : 'Verification code is invalid or expired.',
+        message: locked
+          ? 'Too many incorrect attempts. Request a new code.'
+          : 'Verification code is invalid or expired.',
       });
       return;
     }
-
-    record.usedAt = new Date();
-    await record.save();
 
     user.emailVerified = true;
     user.emailVerificationTokenHash = undefined;
     user.emailVerificationExpiresAt = undefined;
+    user.emailVerificationAttempts = undefined;
     await user.save();
 
     await recordAuditLog({
@@ -1074,6 +1072,57 @@ export async function verifyEmail(
   }
 }
 
+export async function resendAccountVerification(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const email = String(req.body.email || '')
+      .trim()
+      .toLowerCase();
+    const user = await User.findOne({ email }).select('+emailVerificationExpiresAt');
+    const generic = {
+      success: true,
+      message:
+        'If an unverified account exists for that email, a verification code has been sent.',
+    };
+
+    if (!user || user.emailVerified || user.accountStatus !== 'active') {
+      res.status(200).json(generic);
+      return;
+    }
+
+    const waitMs = user.emailVerificationExpiresAt
+      ? user.emailVerificationExpiresAt.getTime() - EMAIL_OTP_TTL_MS + EMAIL_OTP_RESEND_MS - Date.now()
+      : 0;
+    if (waitMs > 0 && waitMs <= EMAIL_OTP_RESEND_MS) {
+      res.status(429).json({
+        success: false,
+        message: `Please wait ${Math.ceil(waitMs / 1000)} seconds before requesting another code.`,
+      });
+      return;
+    }
+
+    const code = generateNumericCode(6);
+    await deliverCode(() => sendEmailVerificationOtp(user.email, code));
+    await User.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          emailVerificationTokenHash: hashToken(code),
+          emailVerificationExpiresAt: new Date(Date.now() + EMAIL_OTP_TTL_MS),
+          emailVerificationAttempts: 0,
+        },
+      }
+    );
+
+    res.status(200).json(generic);
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function resendEmailVerification(
   req: Request,
   res: Response,
@@ -1089,23 +1138,38 @@ export async function resendEmailVerification(
       return;
     }
 
-    const result = await issueEmailOtp(user.email);
-    if (result.cooldown) {
+    const current = await User.findById(user._id).select('+emailVerificationExpiresAt');
+    const waitMs = current?.emailVerificationExpiresAt
+      ? current.emailVerificationExpiresAt.getTime() -
+        EMAIL_OTP_TTL_MS +
+        EMAIL_OTP_RESEND_MS -
+        Date.now()
+      : 0;
+    // Ignore codes issued under the older 24 hour lifetime.
+    if (waitMs > 0 && waitMs <= EMAIL_OTP_RESEND_MS) {
       res.status(429).json({
         success: false,
-        message: `Please wait ${result.retryAfterSeconds} seconds before requesting another code.`,
-        data: { retryAfterSeconds: result.retryAfterSeconds },
+        message: `Please wait ${Math.ceil(waitMs / 1000)} seconds before requesting another code.`,
       });
       return;
     }
 
+    const code = generateNumericCode(6);
+    await deliverCode(() => sendEmailVerificationOtp(user.email, code));
+    await User.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          emailVerificationTokenHash: hashToken(code),
+          emailVerificationExpiresAt: new Date(Date.now() + EMAIL_OTP_TTL_MS),
+          emailVerificationAttempts: 0,
+        },
+      }
+    );
+
     res.status(200).json({
       success: true,
-      message: 'A new verification code has been sent to your email.',
-      data: {
-        expiresInSeconds: Math.ceil(EMAIL_OTP_TTL_MS / 1000),
-        resendAfterSeconds: result.retryAfterSeconds,
-      },
+      message: `A new code was sent to ${user.email}. It expires in 10 minutes.`,
     });
   } catch (err) {
     next(err);

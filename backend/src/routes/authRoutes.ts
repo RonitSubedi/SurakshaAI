@@ -8,11 +8,12 @@ import {
   refreshSession,
   registerRescuer,
   registerUser,
+  resendAccountVerification,
   resendEmailVerification,
+  resendRegistrationOtp,
   resetPassword,
-  sendEmailOtp,
   verifyEmail,
-  verifyEmailOtp,
+  verifyRegistrationOtp,
   verifyResetOtp,
 } from '../controllers/authController';
 import { authenticate } from '../middleware/auth';
@@ -30,10 +31,10 @@ import {
   loginSchema,
   logoutSchema,
   refreshTokenSchema,
+  resendRegistrationOtpSchema,
   resetPasswordSchema,
-  sendEmailOtpSchema,
-  verifyEmailOtpSchema,
   verifyEmailSchema,
+  verifyRegistrationOtpSchema,
   verifyResetOtpSchema,
 } from '../validators/authValidators';
 
@@ -62,16 +63,16 @@ router.post(
 );
 
 router.post(
-  '/send-email-otp',
+  '/verify-registration-otp',
   emailOtpRateLimiter,
-  validateBody(sendEmailOtpSchema),
-  sendEmailOtp
+  validateBody(verifyRegistrationOtpSchema),
+  verifyRegistrationOtp
 );
 router.post(
-  '/verify-email-otp',
+  '/resend-registration-otp',
   emailOtpRateLimiter,
-  validateBody(verifyEmailOtpSchema),
-  verifyEmailOtp
+  validateBody(resendRegistrationOtpSchema),
+  resendRegistrationOtp
 );
 
 router.post('/login', authRateLimiter, validateBody(loginSchema), login);
@@ -102,6 +103,12 @@ router.post(
   authRateLimiter,
   validateBody(verifyEmailSchema),
   verifyEmail
+);
+router.post(
+  '/resend-account-verification',
+  emailOtpRateLimiter,
+  validateBody(resendRegistrationOtpSchema),
+  resendAccountVerification
 );
 router.post(
   '/resend-verification',

@@ -47,6 +47,15 @@ export function errorHandler(
     return;
   }
 
+  const duplicate = err as Error & { code?: number };
+  if (duplicate.code === 11000) {
+    res.status(409).json({
+      success: false,
+      message: 'An account or registration request with this email already exists.',
+    });
+    return;
+  }
+
   if (!env.isTest) {
     console.error('Unhandled backend error:', err.message);
   }

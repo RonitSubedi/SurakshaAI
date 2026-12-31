@@ -50,6 +50,7 @@ export interface IUser extends Document {
   emailVerified: boolean;
   emailVerificationTokenHash?: string;
   emailVerificationExpiresAt?: Date;
+  emailVerificationAttempts?: number;
   dateOfBirth?: string;
   address?: IAddress;
   rescuerProfile?: IRescuerProfile;
@@ -155,6 +156,10 @@ const UserSchema = new Schema<IUser>(
     },
     emailVerificationExpiresAt: {
       type: Date,
+      select: false,
+    },
+    emailVerificationAttempts: {
+      type: Number,
       select: false,
     },
     dateOfBirth: {
