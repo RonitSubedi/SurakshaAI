@@ -36,6 +36,15 @@ export default function UserTabsLayout() {
             ),
           }}
         />
+        <Tabs.Screen
+          name="profile"
+          options={{
+            title: 'Profile',
+            tabBarIcon: ({ color, size }) => (
+              <Ionicons name="person-outline" size={size} color={color as string} />
+            ),
+          }}
+        />
       </Tabs>
     </View>
   );

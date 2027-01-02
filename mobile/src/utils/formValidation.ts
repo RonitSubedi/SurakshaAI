@@ -160,6 +160,20 @@ export function validateConfirmPassword(password: string, confirm: string): stri
   return password === confirm ? null : 'Passwords do not match.';
 }
 
+export function validatePasswordChange(
+  currentPassword: string,
+  newPassword: string,
+  confirmPassword: string
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (!currentPassword) errors.currentPassword = 'Enter your current password.';
+  const passwordError = validatePassword(newPassword);
+  if (passwordError) errors.newPassword = passwordError;
+  const confirmError = validateConfirmPassword(newPassword, confirmPassword);
+  if (confirmError) errors.confirmPassword = confirmError;
+  return errors;
+}
+
 export function todayIsoDate(): string {
   const now = new Date();
   const month = String(now.getMonth() + 1).padStart(2, '0');
