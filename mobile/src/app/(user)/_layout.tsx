@@ -36,6 +36,7 @@ export default function UserLayout() {
       <UserGate>
         <Stack screenOptions={{ headerShown: false, animation: 'fade' }}>
           <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="emergency-contacts" />
         </Stack>
       </UserGate>
     </UserDashboardProvider>

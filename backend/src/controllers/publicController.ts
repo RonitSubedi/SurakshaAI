@@ -8,40 +8,41 @@ export function getPublicEmergencyInfo(_req: Request, res: Response): void {
         'Public emergency reference contacts are accessible to all users, including guests and pending accounts.',
       emergencyContacts: [
         {
+          id: 'disaster-helpline',
+          service: 'Disaster helpline',
+          number: '1234',
+          description:
+            'Report a disaster or ask for rescue. Free, 24 hours. Kathmandu, Lalitpur, and Bhaktapur calls go to NEOC. Other districts route to the local District Emergency Operation Centre.',
+        },
+        {
           id: 'nepal-police',
-          service: 'Nepal Police Emergency',
+          service: 'Police',
           number: '100',
-          description: 'Immediate police assistance & crime/safety response',
+          description: 'Nepal Police emergency.',
         },
         {
           id: 'fire-brigade',
-          service: 'Fire Brigade',
+          service: 'Fire',
           number: '101',
-          description: 'Fire & urban rescue emergency dispatch',
+          description: 'Fire Brigade.',
         },
         {
           id: 'ambulance',
-          service: 'Ambulance Service',
+          service: 'Ambulance',
           number: '102',
-          description: 'Medical emergency transport',
-        },
-        {
-          id: 'neoc',
-          service: 'National Emergency Operations Center (NEOC)',
-          number: '1149',
-          description: 'Disaster coordination & emergency information helpline',
-        },
-        {
-          id: 'apf',
-          service: 'Armed Police Force Rescue Helpline',
-          number: '1114',
-          description: 'Disaster rescue & search support',
+          description: 'Medical emergency transport.',
         },
         {
           id: 'traffic',
-          service: 'Traffic Police',
+          service: 'Traffic',
           number: '103',
-          description: 'Road blockage & traffic emergency information',
+          description: 'Traffic Police.',
+        },
+        {
+          id: 'apf',
+          service: 'Armed Police rescue',
+          number: '1114',
+          description: 'Armed Police Force rescue.',
         },
       ],
       safetyGuidance: [

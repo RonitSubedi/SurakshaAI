@@ -282,8 +282,8 @@ export default function LoginScreen() {
               Immediate emergency? Police{' '}
               <Text style={styles.emergencyNoticeBold}>100</Text>, Fire{' '}
               <Text style={styles.emergencyNoticeBold}>101</Text>, Ambulance{' '}
-              <Text style={styles.emergencyNoticeBold}>102</Text>, NEOC{' '}
-              <Text style={styles.emergencyNoticeBold}>1149</Text>.
+              <Text style={styles.emergencyNoticeBold}>102</Text>, disaster helpline{' '}
+              <Text style={styles.emergencyNoticeBold}>1234</Text>.
             </Text>
           </View>
         </ScrollView>

@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Linking,
   ScrollView,
   StyleSheet,
   Text,
@@ -110,15 +109,17 @@ export default function UserHomeDashboard() {
           <Text style={styles.link}>All alerts</Text>
         </TouchableOpacity>
 
-        <View style={styles.row}>
+        <TouchableOpacity
+          style={styles.row}
+          onPress={() => router.navigate('/(user)/emergency-contacts')}
+          accessibilityLabel="Emergency contacts"
+        >
           <View style={styles.rowText}>
             <Text style={styles.rowTitle}>Emergency contacts</Text>
-            <Text style={styles.rowSub}>Police 100 · Fire 101 · Ambulance 102</Text>
+            <Text style={styles.rowSub}>Police 100 · Fire 101 · Ambulance 102 · Helpline 1234</Text>
           </View>
-          <TouchableOpacity onPress={() => Linking.openURL('tel:100')}>
-            <Text style={styles.link}>Call 100</Text>
-          </TouchableOpacity>
-        </View>
+          <Text style={styles.link}>Open</Text>
+        </TouchableOpacity>
       </ScrollView>
     </SafeAreaView>
   );
